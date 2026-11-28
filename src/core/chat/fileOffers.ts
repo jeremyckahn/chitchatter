@@ -106,54 +106,16 @@ export const isOfferedByAnotherPeer = (
   )
 
 /**
- * Returns an incoming offer as this client should record it, with its
- * `isAllInlineMedia` flag dropped when an offer already on record contradicts
- * it.
+ * Whether an offer should be rescinded now that it has been withdrawn, replaced
+ * or its peer has left.
  *
- * The flag keeps a file seeded after its offer has ended, and the offering
- * peer writes it. A client derives it from the files themselves, so everyone
- * who really offers one magnet agrees on it. A peer naming somebody else's
- * magnet with the flag set is the exception, and believing it would stop
- * receivers letting go of a file its owner later withdraws. So the flag is
- * dropped when any recorded offer of the same magnet lacks it, whether that is
- * another present peer's or the sending peer's own earlier one.
- *
- * The offers on record are all there is to go on, which leaves two cases this
- * cannot settle. A false flag that arrives while no offer of the magnet is on
- * record is believed. An honest flag that arrives while a false unflagged
- * claim on the same magnet is on record is dropped. Nothing in the protocol
- * tells a claimant from the owner: see {@link isOfferedByAnotherPeer}.
- *
- * A dropped flag stays dropped for as long as the sender's own offer of the
- * magnet is on record, not only while the contradicting offer is. The caller
- * records the offer as returned here, without the flag, and that record then
- * contradicts every later announcement of the same offer. The sender gets the
- * flag back only by withdrawing the offer, or leaving, and offering the file
- * again once no unflagged offer of it remains.
- */
-export const withoutContradictedInlineFlag = (
-  offers: FileOffers,
-  metadata: FileOfferMetadata
-): FileOfferMetadata => {
-  if (!metadata.isAllInlineMedia) return metadata
-
-  const isContradicted = Object.values(offers).some(
-    offer => offer.magnetURI === metadata.magnetURI && !offer.isAllInlineMedia
-  )
-
-  return isContradicted ? { ...metadata, isAllInlineMedia: false } : metadata
-}
-
-/**
- * Whether an offer should be rescinded now that it has been withdrawn or its
- * peer has left.
- *
- * Offers made up entirely of inline media are exempt: that content is rendered
- * in the transcript and stays reachable after the offer itself is gone, so
- * rescinding it would break already-delivered messages. That flag is written by
- * the offering peer, so it cannot be the only protection: `isProtected` is the
- * receiver's own knowledge of what must stay seeded (files it originated, and
- * anything its transcript refers to) and always wins.
+ * Nothing the offering peer wrote decides this, its `isAllInlineMedia` flag
+ * included. `isProtected` is the receiver's own knowledge of what must stay
+ * seeded (files it originated, anything a transcript refers to, and whatever
+ * the caller adds), and it is the only thing that spares an offer here.
+ * Inline media is covered that way: `ChatRoom.sendInlineMedia` posts a
+ * transcript entry under a key of its own, so its torrent is not the one an
+ * offer of the same file made.
  */
 export const shouldRescindOffer = (
   metadata: FileOfferMetadata | undefined | null,
@@ -162,7 +124,6 @@ export const shouldRescindOffer = (
 ): boolean =>
   Boolean(
     metadata &&
-      !metadata.isAllInlineMedia &&
       !isProtected(metadata.magnetURI) &&
       isOffering(metadata.magnetURI)
   )
