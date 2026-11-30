@@ -199,14 +199,6 @@ export class ChatRoom extends EventTarget {
 
   private selfFileOffer: Readonly<FileReference> | null = null
 
-  /**
-   * Magnets a peer announced as all inline media. Their torrents outlive the
-   * offer, so a later claim on the same magnet cannot be used to destroy them.
-   * Pruned once nothing is seeding a magnet and no peer offers it: see
-   * {@link pruneRetainedMagnet}.
-   */
-  private retainedMagnetUris: Set<string> = new Set()
-
   private selfOfferedFiles: readonly FileHandle[] | null = null
 
   private hasJoined = false
@@ -663,9 +655,7 @@ export class ChatRoom extends EventTarget {
       // The torrent exists by now, but nobody was told about it. Left seeding
       // it would still be handed to every future joiner by `greetPeer`, while
       // the caller reports the share as failed and has no stop control left to
-      // undo it with. Unlike `rescindFileOffer` this does not spare inline
-      // media, because the transcript entry that would keep needing it is only
-      // created once this send has succeeded.
+      // undo it with.
       this.setSelfFileOffer(null, null)
 
       this.stopSeeding(magnetURI)
@@ -680,8 +670,6 @@ export class ChatRoom extends EventTarget {
     const magnetURI = this.getSelfFileOfferMagnetUri()
 
     if (!magnetURI) return
-
-    const isAllInlineMedia = isEveryFileInlineMedia(this.selfOfferedFiles)
 
     // Cleared before anything that can fail: the user asked to stop sharing, so
     // the room stops offering whether or not the announcement gets through.
@@ -699,9 +687,12 @@ export class ChatRoom extends EventTarget {
       failure = error
     }
 
-    // Inline media stays seeded: it is still in the transcript on both sides,
-    // where it has to remain reachable.
-    if (!isAllInlineMedia && this.adapters.fileTransfer.isOffering(magnetURI)) {
+    // An offer of inline media ends like any other. The web app also posts a
+    // shared image into the transcript, but through `sendInlineMedia` and so
+    // under a key of its own: the torrent that ends here is not the one the
+    // transcript shows. Nothing a peer has posted is consulted, or a peer
+    // could keep this client seeding a file its user asked to stop sharing.
+    if (this.adapters.fileTransfer.isOffering(magnetURI)) {
       try {
         await this.adapters.fileTransfer.rescind(magnetURI)
       } catch (error) {
@@ -1381,17 +1372,19 @@ export class ChatRoom extends EventTarget {
     }
 
     if (metadata) {
-      const replaced = this.fileOffers[peerId]
+      const standing = this.fileOffers[peerId]
+      const replaced =
+        standing && standing.magnetURI !== metadata.magnetURI ? standing : null
 
-      if (metadata.isAllInlineMedia) {
-        this.retainedMagnetUris.add(metadata.magnetURI)
+      // A peer that moves on to another file no longer stands behind the one
+      // it was offering, so that offer ends as a withdrawal would. Otherwise
+      // the old file would be left seeding with no offer on record, and no
+      // later withdrawal or departure would name it.
+      if (replaced && this.shouldStopSeedingOffer(peerId, replaced)) {
+        this.stopSeeding(replaced.magnetURI)
       }
 
       this.fileOffers = applyFileOffer(this.fileOffers, peerId, metadata)
-
-      if (replaced && replaced.magnetURI !== metadata.magnetURI) {
-        this.pruneRetainedMagnet(peerId, replaced.magnetURI)
-      }
     } else {
       const withdrawn = this.fileOffers[peerId]
 
@@ -1400,8 +1393,6 @@ export class ChatRoom extends EventTarget {
       }
 
       this.fileOffers = removeFileOffer(this.fileOffers, peerId)
-
-      if (withdrawn) this.pruneRetainedMagnet(peerId, withdrawn.magnetURI)
     }
 
     // `updatePeer` skips no-op updates by reference, so a repeated offer has
@@ -1425,8 +1416,8 @@ export class ChatRoom extends EventTarget {
   }
 
   /**
-   * Whether a peer's withdrawn (or departed) offer means this client should
-   * stop seeding it. Decided from this client's own records, not from anything
+   * Whether a peer's withdrawn or replaced offer, or a departed peer's, means
+   * this client should stop seeding it. Decided from this client's own records, not from anything
    * the peer wrote: see {@link shouldRescindOffer}.
    */
   private shouldStopSeedingOffer = (
@@ -1450,28 +1441,8 @@ export class ChatRoom extends EventTarget {
     )
   }
 
-  /**
-   * Forgets a retained magnet once there is nothing left for the retention to
-   * protect: this client is not seeding it and no present peer offers it.
-   *
-   * The set is filled from a flag the offering peer writes, so left alone it
-   * grows with every flagged offer a peer sends for the whole session. Pruning
-   * keeps it to the offers that are live and the torrents this client seeds.
-   * Called with the peer whose offer just ended or was replaced; `peerId` is
-   * excluded from the "somebody else still offers it" check, as it no longer
-   * does.
-   */
-  private pruneRetainedMagnet = (peerId: string, magnetURI: string) => {
-    if (!this.retainedMagnetUris.has(magnetURI)) return
-    if (this.adapters.fileTransfer.isOffering(magnetURI)) return
-    if (isOfferedByAnotherPeer(this.fileOffers, peerId, magnetURI)) return
-
-    this.retainedMagnetUris.delete(magnetURI)
-  }
-
   private isProtectedFromPeerRescind = (magnetURI: string) =>
     this.adapters.fileTransfer.isOriginated(magnetURI) ||
-    this.retainedMagnetUris.has(magnetURI) ||
     // Checked against the adapter as well as this room's own transcript: a
     // direct-message room's images are in a transcript this room cannot see.
     this.adapters.fileTransfer.isInlineMedia(magnetURI) ||
@@ -1555,7 +1526,6 @@ export class ChatRoom extends EventTarget {
     // leave them holding a departed peer's.
     if (offer) {
       this.fileOffers = removeFileOffer(this.fileOffers, peerId)
-      this.pruneRetainedMagnet(peerId, offer.magnetURI)
       this.emit(ChatRoomEvent.FILE_OFFER_CHANGE, { peerId, metadata: null })
     }
 
@@ -1775,8 +1745,6 @@ export class ChatRoom extends EventTarget {
    * end of the process in the Node host this core is built for.
    */
   private stopSeeding = (magnetURI: string) => {
-    this.retainedMagnetUris.delete(magnetURI)
-
     void this.adapters.fileTransfer
       .rescind(magnetURI)
       .catch(error =>

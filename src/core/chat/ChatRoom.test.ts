@@ -1930,25 +1930,71 @@ describe('ChatRoom', () => {
       expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
     })
 
-    it('keeps seeding inline media after its sender stops sharing the same images', async () => {
-      const alice = createClient(network, 0)
-      const bob = createClient(network, 1)
+    // What sharing an image through the file button does: a file offer and a
+    // separate inline-media message. The mock hands out one magnet per peer
+    // whatever it is given; a real file transfer encrypts with the key, so two
+    // keys give two torrents, and these tests need that. They are what the
+    // handling of `isAllInlineMedia` rests on: the image is in the room as two
+    // torrents, and the offer's can end without touching the transcript's.
+    describe('when an image is shared through the file button', () => {
+      /** A file transfer whose magnet depends on the key, as a real one does. */
+      const deriveMagnetFromKey = (client: Client) => {
+        vi.mocked(client.fileTransfer.offer).mockImplementation(
+          async (_files, fileKey) => magnetFor(fileKey)
+        )
+      }
 
-      await joinAll(alice, bob)
+      it('posts the image into the transcript under a key of its own', async () => {
+        const alice = createClient(network, 0)
+        const bob = createClient(network, 1)
 
-      // What sharing an image through the file button does: a file offer and
-      // a separate inline-media message.
-      await bob.chatRoom.offerFiles([image])
-      await bob.chatRoom.sendInlineMedia([image])
-      await settle()
+        deriveMagnetFromKey(bob)
 
-      await bob.chatRoom.rescindFileOffer()
-      await settle()
+        await joinAll(alice, bob)
 
-      expect(alice.chatRoom.getFileOffers()).toEqual({})
-      expect(alice.chatRoom.getMessageLog()).toHaveLength(1)
-      expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
-      expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+        await bob.chatRoom.offerFiles([image])
+        await bob.chatRoom.sendInlineMedia([image])
+        await settle()
+
+        const [offerKey, mediaKey] = [offeredKey(bob, 0), offeredKey(bob, 1)]
+
+        expect(isFileKey(offerKey)).toBe(true)
+        expect(isFileKey(mediaKey)).toBe(true)
+        expect(offerKey).not.toBe(mediaKey)
+
+        const offer = alice.chatRoom.getFileOffers()['peer-1']
+        const [media] = alice.chatRoom.getMessageLog().filter(isInlineMedia)
+
+        expect(offer?.magnetURI).toBe(magnetFor(offerKey))
+        expect(media?.magnetURI).toBe(magnetFor(mediaKey))
+        expect(offer?.magnetURI).not.toBe(media?.magnetURI)
+      })
+
+      it('ends the offer when sharing stops, and leaves the image in the transcript seeded', async () => {
+        const alice = createClient(network, 0)
+        const bob = createClient(network, 1)
+
+        deriveMagnetFromKey(bob)
+
+        await joinAll(alice, bob)
+
+        await bob.chatRoom.offerFiles([image])
+        await bob.chatRoom.sendInlineMedia([image])
+        await settle()
+
+        const offerMagnet = magnetFor(offeredKey(bob, 0))
+        const mediaMagnet = magnetFor(offeredKey(bob, 1))
+
+        await bob.chatRoom.rescindFileOffer()
+        await settle()
+
+        expect(alice.chatRoom.getMessageLog()).toHaveLength(1)
+
+        for (const { fileTransfer } of [alice, bob]) {
+          expect(fileTransfer.rescind).toHaveBeenCalledWith(offerMagnet)
+          expect(fileTransfer.rescind).not.toHaveBeenCalledWith(mediaMagnet)
+        }
+      })
     })
 
     it('keeps seeding inline media from a direct-message conversation after its correspondent leaves', async () => {
@@ -3070,7 +3116,7 @@ describe('ChatRoom', () => {
       )
     })
 
-    it('spares an all-inline-media offer from being rescinded', async () => {
+    it('rescinds an all-inline-media offer like any other', async () => {
       const alice = createClient(network, 0)
 
       await alice.chatRoom.join()
@@ -3080,7 +3126,42 @@ describe('ChatRoom', () => {
       ])
       await alice.chatRoom.rescindFileOffer()
 
-      expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
+      expect(alice.fileTransfer.rescind).toHaveBeenCalledWith(
+        magnetFor('peer-0')
+      )
+    })
+
+    // Anyone can post an inline-media message naming a magnet they have seen.
+    // If the sharer's own rescind deferred to the transcript, as a receiver's
+    // does, that would be a way to keep a file seeding after its owner asked
+    // to stop sharing it.
+    it("rescinds the sharer's own offer even when a peer has posted its magnet as inline media", async () => {
+      const alice = createClient(network, 0)
+      const mallory = createClient(network, 1)
+
+      vi.mocked(mallory.fileTransfer.offer).mockImplementation(async () =>
+        magnetFor('peer-0')
+      )
+
+      await joinAll(alice, mallory)
+
+      await alice.chatRoom.offerFiles([
+        { name: 'doc.pdf', type: 'application/pdf', size: 10 },
+      ])
+      await mallory.chatRoom.sendInlineMedia([
+        { name: 'a.png', type: 'image/png', size: 1 },
+      ])
+      await settle()
+
+      expect(alice.chatRoom.getMessageLog().filter(isInlineMedia)).toHaveLength(
+        1
+      )
+
+      await alice.chatRoom.rescindFileOffer()
+
+      expect(alice.fileTransfer.rescind).toHaveBeenCalledWith(
+        magnetFor('peer-0')
+      )
     })
 
     it('re-sends a standing offer to a peer that joins later', async () => {
@@ -3200,26 +3281,6 @@ describe('ChatRoom', () => {
             isAllInlineMedia: false,
           },
         })
-      })
-
-      it('does not destroy a torrent the sharer already stopped offering', async () => {
-        const alice = createClient(network, 0)
-
-        await alice.chatRoom.join()
-        await alice.chatRoom.offerFiles([
-          { name: 'a.png', type: 'image/png', size: 1 },
-        ])
-        await alice.chatRoom.rescindFileOffer()
-
-        // Inline media stays seeded after the offer is gone, so the torrent is
-        // still there to be attacked.
-        const mallory = await createForger(2)
-
-        await mallory.offer(magnetFor('peer-0'), false)
-        await mallory.withdraw()
-        await settle()
-
-        expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
       })
 
       it('does not destroy inline media in the transcript, whatever flag the peer sends', async () => {
@@ -3461,7 +3522,25 @@ describe('ChatRoom', () => {
       describe('a file announced as inline media', () => {
         const image = { name: 'a.png', type: 'image/png', size: 1 }
 
-        it('keeps being seeded by a receiver that holds it, after its owner leaves and the offer is replayed', async () => {
+        it('is recorded with the flag its peer sent', async () => {
+          const alice = createClient(network, 0)
+          const bob = createClient(network, 1)
+
+          await joinAll(alice, bob)
+
+          await bob.chatRoom.offerFiles([image])
+          await settle()
+
+          expect(alice.chatRoom.getFileOffers()['peer-1']).toEqual({
+            magnetURI: magnetFor('peer-1'),
+            fileKey: offeredKey(bob),
+            isAllInlineMedia: true,
+          })
+        })
+
+        // The flag is the offering peer's to write, and nothing is kept
+        // seeded on its say-so.
+        it('is let go of by a receiver when its offer ends, like any other file', async () => {
           const alice = createClient(network, 0)
           const bob = createClient(network, 1)
 
@@ -3475,6 +3554,26 @@ describe('ChatRoom', () => {
           bob.transport.leaveRoom()
           await settle()
 
+          expect(alice.fileTransfer.rescind).toHaveBeenCalledWith(
+            magnetFor('peer-1')
+          )
+        })
+
+        it('keeps being seeded by a receiver whose transcript shows it, after its owner leaves and the offer is replayed', async () => {
+          const alice = createClient(network, 0)
+          const bob = createClient(network, 1)
+
+          await joinAll(alice, bob)
+
+          // One magnet per peer in the mock, so the offer and the transcript
+          // entry are the same torrent.
+          await bob.chatRoom.offerFiles([image])
+          await bob.chatRoom.sendInlineMedia([image])
+          await settle()
+
+          bob.transport.leaveRoom()
+          await settle()
+
           const mallory = await createForger(2)
 
           await mallory.offer(magnetFor('peer-1'), false)
@@ -3483,37 +3582,378 @@ describe('ChatRoom', () => {
 
           expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
         })
+      })
 
-        // The one place forgetting a retained magnet is observable: nothing was
-        // being seeded when the owner's offer ended, so there was nothing to
-        // keep. If the magnet is later replayed and downloaded from the replaying
-        // peer, its withdrawal ends that seed, as it always did before the
-        // retention existed.
-        it('is forgotten when the owner leaves while nothing is seeding it', async () => {
+      describe("a false inline media flag on another peer's file", () => {
+        const document = { name: 'doc.pdf', type: 'application/pdf', size: 10 }
+
+        /** Alice shares a document, which Bob then re-seeds. */
+        const shareDocument = async () => {
+          const alice = createClient(network, 0)
+          const bob = createClient(network, 1)
+
+          await joinAll(alice, bob)
+          await alice.chatRoom.offerFiles([document])
+          await settle()
+
+          return { alice, bob }
+        }
+
+        it('lets a receiver stop seeding once the owner has withdrawn and the claimant has left', async () => {
+          const { alice, bob } = await shareDocument()
+          const mallory = await createForger(2)
+
+          await mallory.offer(magnetFor('peer-0'), true)
+          await settle()
+
+          // Recorded as sent. It decides nothing about the seed.
+          expect(bob.chatRoom.getFileOffers()['peer-2']).toEqual({
+            magnetURI: magnetFor('peer-0'),
+            fileKey: peerFileKey,
+            isAllInlineMedia: true,
+          })
+
+          await alice.chatRoom.rescindFileOffer()
+          await settle()
+
+          // Mallory still stands behind the file, as any claimant would.
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+
+          mallory.transport.leaveRoom()
+          await settle()
+
+          expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(
+            magnetFor('peer-0')
+          )
+        })
+
+        it('lets a receiver stop seeding when the claimant withdraws before the owner', async () => {
+          const { alice, bob } = await shareDocument()
+          const mallory = await createForger(2)
+
+          await mallory.offer(magnetFor('peer-0'), true)
+          await mallory.withdraw()
+          await settle()
+
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+
+          await alice.chatRoom.rescindFileOffer()
+          await settle()
+
+          expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(
+            magnetFor('peer-0')
+          )
+        })
+
+        it('does not pin the file when the claimant repeats it after the owner has withdrawn', async () => {
+          const { alice, bob } = await shareDocument()
+          const mallory = await createForger(2)
+
+          await mallory.offer(magnetFor('peer-0'), true)
+          await settle()
+          await alice.chatRoom.rescindFileOffer()
+          await settle()
+
+          await mallory.offer(magnetFor('peer-0'), true)
+          await settle()
+
+          mallory.transport.leaveRoom()
+          await settle()
+
+          expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(
+            magnetFor('peer-0')
+          )
+        })
+
+        it('does not pin the file from a second claimant either', async () => {
+          const { alice, bob } = await shareDocument()
+          const mallory = await createForger(2)
+          const accomplice = await createForger(3)
+
+          await mallory.offer(magnetFor('peer-0'), true)
+          await settle()
+          await alice.chatRoom.rescindFileOffer()
+          await settle()
+
+          await accomplice.offer(magnetFor('peer-0'), true)
+          await settle()
+          mallory.transport.leaveRoom()
+          await settle()
+
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+
+          accomplice.transport.leaveRoom()
+          await settle()
+
+          expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(
+            magnetFor('peer-0')
+          )
+        })
+
+        // Moving on to another file ends a claim as a withdrawal would. If the
+        // document kept seeding through that, no later withdrawal or
+        // departure would name it and it would be pinned after all.
+        it('ends the seed when the claimant moves on to another file', async () => {
+          const { alice, bob } = await shareDocument()
+          const mallory = await createForger(2)
+
+          await mallory.offer(magnetFor('peer-0'), true)
+          await settle()
+          await alice.chatRoom.rescindFileOffer()
+          await settle()
+
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+
+          await mallory.offer(magnetFor('elsewhere'))
+          await settle()
+
+          // The last offer of the document ended there, so the seed did too.
+          expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(
+            magnetFor('peer-0')
+          )
+        })
+
+        // Which of the claim and the owner's offer a receiver hears first
+        // makes no difference, in either order.
+        it('does not pin the file on a receiver that heard the flagged claim before the owner', async () => {
+          const bob = createClient(network, 1)
+
+          await bob.chatRoom.join()
+
+          const mallory = await createForger(2)
+          const owner = await createForger(0)
+
+          await mallory.offer(magnetFor('peer-0'), true)
+          await owner.offer(magnetFor('peer-0'), false)
+          await settle()
+
+          await owner.withdraw()
+          await settle()
+
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+
+          mallory.transport.leaveRoom()
+          await settle()
+
+          expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(
+            magnetFor('peer-0')
+          )
+        })
+
+        it("leaves the owner's own flag as sent when an unflagged claim arrived first", async () => {
+          const bob = createClient(network, 1)
+
+          await bob.chatRoom.join()
+
+          const mallory = await createForger(2)
+          const owner = await createForger(0)
+
+          await mallory.offer(magnetFor('peer-0'), false)
+          await owner.offer(magnetFor('peer-0'), true)
+          await settle()
+
+          expect(bob.chatRoom.getFileOffers()['peer-0']?.isAllInlineMedia).toBe(
+            true
+          )
+          expect(bob.chatRoom.getFileOffers()['peer-2']?.isAllInlineMedia).toBe(
+            false
+          )
+        })
+      })
+
+      describe('a peer that replaces its offer with another file', () => {
+        it('ends the seed of the file it was offering, as a withdrawal would', async () => {
+          const bob = createClient(network, 1)
+
+          await bob.chatRoom.join()
+
+          const owner = await createForger(0)
+
+          await owner.offer(magnetFor('first'))
+          await owner.offer(magnetFor('second'))
+          await settle()
+
+          expect(bob.fileTransfer.rescind).toHaveBeenCalledTimes(1)
+          expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(
+            magnetFor('first')
+          )
+          expect(bob.chatRoom.getFileOffers()['peer-0']?.magnetURI).toBe(
+            magnetFor('second')
+          )
+        })
+
+        it('leaves the seed alone when it only announces the same file again', async () => {
+          const bob = createClient(network, 1)
+
+          await bob.chatRoom.join()
+
+          const owner = await createForger(0)
+
+          await owner.offer(magnetFor('first'))
+          await owner.offer(magnetFor('first'))
+          await settle()
+
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+        })
+
+        it('leaves the seed alone while another peer still offers the file', async () => {
+          const bob = createClient(network, 1)
+
+          await bob.chatRoom.join()
+
+          const owner = await createForger(0)
+          const other = await createForger(2)
+
+          await owner.offer(magnetFor('first'))
+          await other.offer(magnetFor('first'))
+          await owner.offer(magnetFor('second'))
+          await settle()
+
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+        })
+
+        it("does not destroy the sharer's own torrent when a claim on it is replaced", async () => {
+          const alice = createClient(network, 0)
+          const bob = createClient(network, 1)
+
+          await joinAll(alice, bob)
+          await alice.chatRoom.offerFiles([
+            { name: 'doc.pdf', type: 'application/pdf', size: 10 },
+          ])
+          await settle()
+
+          const mallory = await createForger(2)
+
+          await mallory.offer(magnetFor('peer-0'))
+          await mallory.offer(magnetFor('elsewhere'))
+          await settle()
+
+          expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+        })
+
+        it('ends the seed of a file announced as inline media too', async () => {
+          const bob = createClient(network, 1)
+
+          await bob.chatRoom.join()
+
+          const owner = await createForger(0)
+
+          await owner.offer(magnetFor('first'), true)
+          await owner.offer(magnetFor('second'))
+          await settle()
+
+          expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(
+            magnetFor('first')
+          )
+        })
+
+        it("leaves inline media in this room's transcript seeded", async () => {
           const alice = createClient(network, 0)
           const bob = createClient(network, 1)
 
           await joinAll(alice, bob)
 
-          vi.mocked(alice.fileTransfer.isOffering).mockReturnValue(false)
-
-          await bob.chatRoom.offerFiles([image])
+          await alice.chatRoom.sendInlineMedia([
+            { name: 'a.png', type: 'image/png', size: 1 },
+          ])
           await settle()
 
-          bob.transport.leaveRoom()
-          await settle()
+          expect(bob.chatRoom.getMessageLog()).toHaveLength(1)
 
-          vi.mocked(alice.fileTransfer.isOffering).mockReturnValue(true)
-
-          const mallory = await createForger(2)
-
-          await mallory.offer(magnetFor('peer-1'), false)
-          await mallory.withdraw()
-          await settle()
-
-          expect(alice.fileTransfer.rescind).toHaveBeenCalledWith(
-            magnetFor('peer-1')
+          // Alice offers the magnet her image was posted under, unflagged, and
+          // then moves on to another file.
+          const [send] = alice.transport.makeAction<FileOfferMetadata | null>(
+            PeerAction.FILE_OFFER,
+            ActionNamespace.GROUP
           )
+
+          await send({
+            magnetURI: magnetFor('peer-0'),
+            fileKey: peerFileKey,
+            isAllInlineMedia: false,
+          })
+          await send({
+            magnetURI: magnetFor('elsewhere'),
+            fileKey: peerFileKey,
+            isAllInlineMedia: false,
+          })
+          await settle()
+
+          expect(bob.chatRoom.getFileOffers()['peer-0']?.magnetURI).toBe(
+            magnetFor('elsewhere')
+          )
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+        })
+
+        it('leaves inline media from a direct-message transcript seeded, when its author replaces a group offer of it', async () => {
+          const alice = createClient(network, 0)
+          const mallory = createClient(network, 2)
+          const aliceToMallory = createDirectMessageRoom(alice, 0, 'peer-2')
+          const malloryToAlice = createDirectMessageRoom(mallory, 2, 'peer-0')
+
+          await alice.chatRoom.join()
+          await aliceToMallory.join()
+          await malloryToAlice.join()
+
+          // The image is in the DM transcript only: the group room has never
+          // heard of its magnet.
+          await malloryToAlice.sendInlineMedia([
+            { name: 'a.png', type: 'image/png', size: 1 },
+          ])
+          await settle()
+
+          expect(aliceToMallory.getMessageLog()).toHaveLength(1)
+          expect(alice.chatRoom.getMessageLog()).toHaveLength(0)
+
+          const [send] = mallory.transport.makeAction<FileOfferMetadata | null>(
+            PeerAction.FILE_OFFER,
+            ActionNamespace.GROUP
+          )
+
+          await send({
+            magnetURI: magnetFor('peer-2'),
+            fileKey: peerFileKey,
+            isAllInlineMedia: false,
+          })
+          await send({
+            magnetURI: magnetFor('elsewhere'),
+            fileKey: peerFileKey,
+            isAllInlineMedia: false,
+          })
+          await settle()
+
+          expect(alice.chatRoom.getFileOffers()['peer-2']?.magnetURI).toBe(
+            magnetFor('elsewhere')
+          )
+          expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
+        })
+
+        it('does not stop a seed when the offer is replaced in a direct-message room', async () => {
+          const alice = createClient(network, 0)
+          const bob = createClient(network, 1)
+          const bobToMallory = createDirectMessageRoom(bob, 1, 'peer-2')
+
+          await joinAll(alice, bob)
+          await bobToMallory.join()
+
+          // Bob re-seeds Alice's file for the group: the mock reports every
+          // magnet as being offered.
+          await alice.chatRoom.offerFiles([
+            { name: 'doc.pdf', type: 'application/pdf', size: 10 },
+          ])
+          await settle()
+
+          const mallory = await createForger(2, ActionNamespace.DIRECT_MESSAGE)
+
+          await mallory.offer(magnetFor('peer-0'))
+          await mallory.offer(magnetFor('elsewhere'))
+          await settle()
+
+          expect(bobToMallory.getFileOffers()['peer-2']?.magnetURI).toBe(
+            magnetFor('elsewhere')
+          )
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
         })
       })
 

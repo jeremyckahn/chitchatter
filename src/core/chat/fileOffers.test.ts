@@ -177,14 +177,16 @@ describe('shouldRescindOffer', () => {
     ).toBe(true)
   })
 
-  it('spares an all-inline-media offer, which stays reachable in the transcript', () => {
+  it('rescinds an all-inline-media offer like any other', () => {
+    // The flag is written by the offering peer. What keeps media seeded is the
+    // receiver's own transcript, which reaches this function as `isProtected`.
     expect(
       shouldRescindOffer(
         { magnetURI: 'magnet:a', fileKey, isAllInlineMedia: true },
         isOffering,
         notProtected
       )
-    ).toBe(false)
+    ).toBe(true)
   })
 
   it('spares a protected magnet even when the peer says it is not inline media', () => {
