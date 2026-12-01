@@ -93,7 +93,7 @@ Chitchatter offers a private and secure solution for:
 > [!IMPORTANT]
 > **The feature set is currently locked until further notice** (see the notice at the top of this README). Pull requests and feature requests for new functionality will be deferred until the notice is removed.
 
-I consider Chitchatter feature-complete inasmuch it does all the things I personally need it to do. **I am committed to fixing any significant bugs** that are reported, so please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you discover one! Aside from that, Chitchatter is effectively in maintenance mode for the foreseeable future.
+I consider Chitchatter feature-complete inasmuch it does all the things I personally need it to do. **I am committed to fixing any significant bugs** that are reported, so please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you discover one! Aside from that, **Chitchatter is in maintenance mode** for the moment until I have more bandwidth.
 
 While the feature freeze is in effect, new feature requests (including paid ones) and pull requests that add new functionality will not be acted on. Bug fixes, security fixes and documentation improvements are still welcome as Pull Requests, and I am happy to help shepherd those along.
 
