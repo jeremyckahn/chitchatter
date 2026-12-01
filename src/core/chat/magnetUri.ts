@@ -54,7 +54,8 @@ const base32ToHex = (value: string): string => {
 /**
  * Extracts the canonical 40-character lowercase hex v1 BitTorrent infohash
  * from a magnet URI, converting 32-character base32 hashes to hex.
- * Returns `null` if the string does not carry a single valid `urn:btih:` topic.
+ * Returns `null` if the string carries no valid `urn:btih:` topic or carries
+ * conflicting `urn:btih:` hashes.
  */
 export const getMagnetInfoHash = (magnetURI: string): string | null => {
   if (!magnetURI.startsWith(magnetPrefix)) return null
@@ -72,10 +73,16 @@ export const getMagnetInfoHash = (magnetURI: string): string | null => {
 
     if (!match) continue
 
-    if (infoHash !== null) return null
+    const [, rawHash] = match
 
-    const rawHash = match[1]
-    infoHash = rawHash.length === 32 ? base32ToHex(rawHash) : rawHash.toLowerCase()
+    if (rawHash === undefined) continue
+
+    const next =
+      rawHash.length === 32 ? base32ToHex(rawHash) : rawHash.toLowerCase()
+
+    if (infoHash !== null && infoHash !== next) return null
+
+    infoHash = next
   }
 
   return infoHash

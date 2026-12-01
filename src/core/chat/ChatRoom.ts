@@ -1375,9 +1375,7 @@ export class ChatRoom extends EventTarget {
     if (metadata) {
       const standing = this.fileOffers[peerId]
       const replaced =
-        standing && !isSameMagnetUri(standing.magnetURI, metadata.magnetURI)
-          ? standing
-          : null
+        standing && standing.magnetURI !== metadata.magnetURI ? standing : null
 
       // A peer that moves on to another file no longer stands behind the one
       // it was offering, so that offer ends as a withdrawal would. Otherwise

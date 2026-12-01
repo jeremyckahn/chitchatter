@@ -3886,6 +3886,40 @@ describe('ChatRoom', () => {
           expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
         })
 
+        it('protects transcript inline media when a peer withdraws or replaces an offer under an alternate magnet spelling', async () => {
+          const alice = createClient(network, 0)
+          const bob = createClient(network, 1)
+
+          await joinAll(alice, bob)
+
+          await alice.chatRoom.sendInlineMedia([
+            { name: 'a.png', type: 'image/png', size: 1 },
+          ])
+          await settle()
+
+          const offered = magnetFor('peer-0')
+          const prefix = 'magnet:?xt=urn:btih:'
+          const hash = offered
+            .slice(prefix.length, prefix.length + 40)
+            .toUpperCase()
+          const alternate = `magnet:?dn=renamed.png&xt=urn:btih:${hash}`
+
+          const [send] = alice.transport.makeAction<FileOfferMetadata | null>(
+            PeerAction.FILE_OFFER,
+            ActionNamespace.GROUP
+          )
+
+          await send({
+            magnetURI: alternate,
+            fileKey: peerFileKey,
+            isAllInlineMedia: false,
+          })
+          await send(null)
+          await settle()
+
+          expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+        })
+
         it('leaves inline media from a direct-message transcript seeded, when its author replaces a group offer of it', async () => {
           const alice = createClient(network, 0)
           const mallory = createClient(network, 2)

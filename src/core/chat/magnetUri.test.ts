@@ -138,6 +138,19 @@ describe('getMagnetInfoHash / getMagnetKey / isSameMagnetUri', () => {
     expect(isSameMagnetUri(b, d)).toBe(true)
   })
 
+  it('accepts duplicate identical btih topics and rejects conflicting ones', () => {
+    expect(
+      getMagnetInfoHash(
+        `magnet:?xt=urn:btih:${lowerHex}&xt=urn:btih:${base32OfC}`
+      )
+    ).toBe(lowerHex)
+    expect(
+      getMagnetInfoHash(
+        `magnet:?xt=urn:btih:${'a'.repeat(40)}&xt=urn:btih:${'b'.repeat(40)}`
+      )
+    ).toBeNull()
+  })
+
   it('distinguishes different infohashes', () => {
     expect(
       isSameMagnetUri(

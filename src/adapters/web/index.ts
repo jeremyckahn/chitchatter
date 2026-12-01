@@ -148,13 +148,8 @@ export const createWebFileTransfer = (
 
       await fileTransfer.rescindAll()
     },
-    isOffering: (magnetURI: string) => {
-      if (fileTransfer.isOffering(magnetURI)) return true
-
-      const known = rawByKey.get(getMagnetKey(magnetURI))
-
-      return Boolean(known && fileTransfer.isOffering(known))
-    },
+    isOffering: (magnetURI: string) =>
+      fileTransfer.isOffering(resolveRawMagnet(magnetURI)),
     isOriginated: (magnetURI: string) =>
       originated.has(getMagnetKey(magnetURI)),
     trackInlineMedia: (magnetURI: string) => {
