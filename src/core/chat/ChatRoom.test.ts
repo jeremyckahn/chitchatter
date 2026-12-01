@@ -106,6 +106,14 @@ const magnetFor = (name: string) => {
   return `magnet:?xt=urn:btih:${hash}&dn=${name}`
 }
 
+const alternateMagnetFor = (name: string) => {
+  const original = magnetFor(name)
+  const prefix = 'magnet:?xt=urn:btih:'
+  const hash = original.slice(prefix.length, prefix.length + 40).toUpperCase()
+
+  return `magnet:?dn=alt-${name}&xt=urn:btih:${hash}`
+}
+
 interface Client {
   chatRoom: ChatRoom
   transport: InMemoryTransport
@@ -2504,6 +2512,102 @@ describe('ChatRoom', () => {
         expect(alice.chatRoom.getSelfFileOfferMagnetUri()).toBe(victimsMagnet)
       })
 
+      it('keeps seeding when only one spelling of a duplicated torrent is evicted', async () => {
+        const alice = createClient(network, 0, { transcriptSizeLimit: 3 })
+        const bob = createClient(network, 1)
+        const mallory = createHostilePeer()
+
+        await joinAll(alice, bob)
+
+        const original = magnetFor('dup-media')
+        const alternate = alternateMagnetFor('dup-media')
+
+        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+          mediaEntry('m1', original),
+          mediaEntry('m2', alternate),
+          textEntry('pad-1'),
+        ])
+        await settle()
+
+        await bob.chatRoom.sendMessage('evicts only the first spelling')
+        await settle()
+
+        expect(itemAt(alice.chatRoom.getMessageLog(), 0).id).not.toBe('m1')
+        expect(alice.fileTransfer.untrackInlineMedia).not.toHaveBeenCalled()
+        expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
+      })
+
+      it('stops seeding a torrent only once after all alternate spellings are evicted', async () => {
+        const alice = createClient(network, 0, { transcriptSizeLimit: 3 })
+        const bob = createClient(network, 1)
+        const mallory = createHostilePeer()
+
+        await joinAll(alice, bob)
+
+        const original = magnetFor('evict-once')
+        const alternate = alternateMagnetFor('evict-once')
+
+        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+          mediaEntry('m1', original),
+          mediaEntry('m2', alternate),
+          textEntry('pad-1'),
+        ])
+        await settle()
+
+        await bob.chatRoom.sendMessage('evicts first spelling')
+        await bob.chatRoom.sendMessage('evicts second spelling')
+        await settle()
+
+        expect(alice.fileTransfer.untrackInlineMedia).toHaveBeenCalledTimes(1)
+        expect(alice.fileTransfer.rescind).toHaveBeenCalledTimes(1)
+        expect(alice.fileTransfer.rescind).toHaveBeenCalledWith(alternate)
+      })
+
+      it('protects evicted inline media when a present peer still offers it under an alternate spelling', async () => {
+        const alice = createClient(network, 0, { transcriptSizeLimit: 3 })
+        const bob = createClient(network, 1)
+        const mallory = createHostilePeer()
+
+        await joinAll(alice, bob)
+
+        const original = magnetFor('peer-alias')
+        const alternate = alternateMagnetFor('peer-alias')
+
+        const [sendOffer] = bob.transport.makeAction<FileOfferMetadata | null>(
+          PeerAction.FILE_OFFER,
+          ActionNamespace.GROUP
+        )
+
+        await sendOffer({
+          magnetURI: alternate,
+          fileKey: peerFileKey,
+          isAllInlineMedia: false,
+        })
+        await settle()
+
+        expect(alice.chatRoom.getFileOffers()['peer-1']?.magnetURI).toBe(
+          alternate
+        )
+
+        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+          mediaEntry('evicted-img', original),
+          textEntry('pad-1'),
+          textEntry('pad-2'),
+        ])
+        await settle()
+
+        await bob.chatRoom.sendMessage('scrolls the inline image off')
+        await settle()
+
+        expect(itemAt(alice.chatRoom.getMessageLog(), 0).id).not.toBe(
+          'evicted-img'
+        )
+        expect(alice.fileTransfer.untrackInlineMedia).toHaveBeenCalledWith(
+          original
+        )
+        expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
+      })
+
       it('still backfills after an earlier peer sent an empty one', async () => {
         // Behavior to preserve: an empty transcript must not use up the one
         // chance to backfill, or a hostile peer could withhold history by
@@ -3898,17 +4002,18 @@ describe('ChatRoom', () => {
           await settle()
 
           const offered = magnetFor('peer-0')
-          const prefix = 'magnet:?xt=urn:btih:'
-          const hash = offered
-            .slice(prefix.length, prefix.length + 40)
-            .toUpperCase()
-          const alternate = `magnet:?dn=renamed.png&xt=urn:btih:${hash}`
+          const alternate = alternateMagnetFor('peer-0')
 
           const [send] = alice.transport.makeAction<FileOfferMetadata | null>(
             PeerAction.FILE_OFFER,
             ActionNamespace.GROUP
           )
 
+          await send({
+            magnetURI: offered,
+            fileKey: peerFileKey,
+            isAllInlineMedia: false,
+          })
           await send({
             magnetURI: alternate,
             fileKey: peerFileKey,
