@@ -4,6 +4,16 @@
 
 <sub>Logo provided by [@ramyashreeshetty](https://github.com/ramyashreeshetty)</sub>
 
+> [!IMPORTANT]
+>
+> # 🚧 FEATURE FREEZE 🚧
+>
+> **Chitchatter's feature set is currently LOCKED until further notice.**
+>
+> - **No new functionality is being accepted or built.**
+> - **Pull requests and feature requests that add new functionality will be deferred** (left open but not reviewed or merged) until this notice is removed.
+> - Bug fixes, security fixes and documentation improvements are still welcome. Please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you find a bug.
+
 Chitchatter is a free (as in both price and freedom) communication tool. Designed to be the simplest way to connect with others privately and securely, it is:
 
 - Fully open source (licensed under [GPL v2](./LICENSE))
@@ -78,11 +88,12 @@ Chitchatter offers a private and secure solution for:
 
 ### 💻️ Project status
 
-I consider Chitchatter feature-complete inasmuch it does all the things I personally need it to do. I don't have specific plans to add significant functionality in the future, but I may do so if it seems fun to me at the time. **I am committed to fixing any significant bugs** that are reported, so please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you discover one! Aside from that, Chitchatter is effectively in maintenance mode for the foreseeable future.
+> [!IMPORTANT]
+> **The feature set is currently locked until further notice** (see the notice at the top of this README). Pull requests and feature requests for new functionality will be deferred until the notice is removed.
 
-If you would like a feature to be implemented and are willing to pay a development cost to ensure it gets done, please file a GitHub issue describing the feature and indicate that you are willing to compensate for the work. If you are not willing to pay, please open a GitHub issue regardless. I may implement it if it seems fun to do so, but other members of the community may also step up to implement it via Pull Requests.
+I consider Chitchatter feature-complete inasmuch it does all the things I personally need it to do. **I am committed to fixing any significant bugs** that are reported, so please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you discover one! Aside from that, Chitchatter is effectively in maintenance mode for the foreseeable future.
 
-I will always make time support Pull Requests from others. If you're willing to put in the work to improve Chitchatter, I am willing to help shepherd that work along and get it shipped.
+While the feature freeze is in effect, new feature requests (including paid ones) and pull requests that add new functionality will not be acted on. Bug fixes, security fixes and documentation improvements are still welcome as Pull Requests, and I am happy to help shepherd those along.
 
 If you don't agree with the direction of the project, you are welcome to fork Chitchatter and take it in another one.
 
