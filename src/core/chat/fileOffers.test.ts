@@ -248,6 +248,22 @@ describe('isOfferedByAnotherPeer', () => {
   it('is false when nobody offers anything', () => {
     expect(isOfferedByAnotherPeer({}, 'peer-1', 'magnet:a')).toBe(false)
   })
+
+  it('matches alternate magnet URI spellings of the same infohash', () => {
+    const hash = 'a'.repeat(40)
+    const canonical = `magnet:?xt=urn:btih:${hash}`
+    const alternate = `magnet:?dn=file.bin&xt=urn:btih:${hash.toUpperCase()}`
+
+    expect(
+      isOfferedByAnotherPeer(
+        {
+          'peer-2': { magnetURI: canonical, fileKey, isAllInlineMedia: false },
+        },
+        'peer-1',
+        alternate
+      )
+    ).toBe(true)
+  })
 })
 
 describe('the offers snapshot type', () => {

@@ -21,6 +21,7 @@ import {
   signIdentityChallenge,
   verifyIdentityChallenge,
 } from 'core/chat/identity'
+import { getMagnetKey, isSameMagnetUri } from 'core/chat/magnetUri'
 import {
   applyPeerUpdate,
   findPeer,
@@ -1374,7 +1375,9 @@ export class ChatRoom extends EventTarget {
     if (metadata) {
       const standing = this.fileOffers[peerId]
       const replaced =
-        standing && standing.magnetURI !== metadata.magnetURI ? standing : null
+        standing && !isSameMagnetUri(standing.magnetURI, metadata.magnetURI)
+          ? standing
+          : null
 
       // A peer that moves on to another file no longer stands behind the one
       // it was offering, so that offer ends as a withdrawal would. Otherwise
@@ -1446,7 +1449,9 @@ export class ChatRoom extends EventTarget {
     // Checked against the adapter as well as this room's own transcript: a
     // direct-message room's images are in a transcript this room cannot see.
     this.adapters.fileTransfer.isInlineMedia(magnetURI) ||
-    getInlineMediaUris(this.messageLog).includes(magnetURI)
+    getInlineMediaUris(this.messageLog).some(uri =>
+      isSameMagnetUri(uri, magnetURI)
+    )
 
   private handlePeerJoin = (peerId: string) => {
     this.departedPeerIds.delete(peerId)
@@ -1689,16 +1694,23 @@ export class ChatRoom extends EventTarget {
     evicted: MessageLog,
     remaining: MessageLog
   ) => {
-    // Distinct, so a magnet evicted twice in one batch (an image sent twice) is
-    // let go of once. Checked first, as nearly every call evicts nothing.
-    const evictedUris = new Set(getInlineMediaUris(evicted))
+    // Distinct by canonical torrent key, so a magnet evicted twice in one batch
+    // (even under alternate URI spellings) is let go of once. Checked first, as
+    // nearly every call evicts nothing.
+    const evictedByKey = new Map<string, string>()
 
-    if (!evictedUris.size) return
+    for (const uri of getInlineMediaUris(evicted)) {
+      const key = getMagnetKey(uri)
 
-    const stillShown = new Set(getInlineMediaUris(remaining))
+      if (!evictedByKey.has(key)) evictedByKey.set(key, uri)
+    }
 
-    for (const magnetURI of evictedUris) {
-      if (stillShown.has(magnetURI)) continue
+    if (!evictedByKey.size) return
+
+    const stillShown = new Set(getInlineMediaUris(remaining).map(getMagnetKey))
+
+    for (const [key, magnetURI] of evictedByKey) {
+      if (stillShown.has(key)) continue
 
       this.adapters.fileTransfer.untrackInlineMedia(magnetURI)
 
@@ -1711,9 +1723,16 @@ export class ChatRoom extends EventTarget {
   }
 
   /** Whether this client or a present peer has an offer standing for a magnet. */
-  private isStillOffered = (magnetURI: string) =>
-    this.getSelfFileOfferMagnetUri() === magnetURI ||
-    Object.values(this.fileOffers).some(offer => offer.magnetURI === magnetURI)
+  private isStillOffered = (magnetURI: string) => {
+    const selfMagnet = this.getSelfFileOfferMagnetUri()
+
+    return (
+      (selfMagnet !== null && isSameMagnetUri(selfMagnet, magnetURI)) ||
+      Object.values(this.fileOffers).some(offer =>
+        isSameMagnetUri(offer.magnetURI, magnetURI)
+      )
+    )
+  }
 
   private setPeers = (peers: Peer[]) => {
     this.peers = peers

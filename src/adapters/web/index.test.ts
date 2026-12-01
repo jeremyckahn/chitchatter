@@ -195,5 +195,42 @@ describe('createWebFileTransfer', () => {
       expect(adapter.isOriginated(first)).toBe(false)
       expect(adapter.isOriginated(second)).toBe(false)
     })
+
+    it('matches alternate magnet URI spellings across originated, inlineMedia, isOffering, and rescind', async () => {
+      const hash = 'c'.repeat(40)
+      const offeredUri = `magnet:?xt=urn:btih:${hash}&dn=pic.png`
+      const alternateUri = `magnet:?dn=other.png&xt=urn:btih:${hash.toUpperCase()}`
+      const torrents = new Set<string>()
+      const source: FileTransferSource = {
+        fileTransfer: {
+          offer: vi.fn(async () => {
+            torrents.add(offeredUri)
+            return offeredUri
+          }),
+          rescind: vi.fn((uri: string) => {
+            torrents.delete(uri)
+          }),
+          rescindAll: vi.fn(() => {
+            torrents.clear()
+          }),
+          isOffering: vi.fn((uri: string) => torrents.has(uri)),
+        },
+      }
+      const adapter = createWebFileTransfer(source)
+
+      await adapter.offer(files, 'room')
+      adapter.trackInlineMedia(offeredUri)
+
+      expect(adapter.isOriginated(alternateUri)).toBe(true)
+      expect(adapter.isInlineMedia(alternateUri)).toBe(true)
+      expect(adapter.isOffering(alternateUri)).toBe(true)
+
+      await adapter.rescind(alternateUri)
+
+      expect(source.fileTransfer.rescind).toHaveBeenCalledWith(offeredUri)
+      expect(adapter.isOriginated(offeredUri)).toBe(false)
+      expect(adapter.isInlineMedia(offeredUri)).toBe(false)
+      expect(adapter.isOffering(offeredUri)).toBe(false)
+    })
   })
 })

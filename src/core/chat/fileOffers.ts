@@ -1,3 +1,4 @@
+import { isSameMagnetUri } from 'core/chat/magnetUri'
 import { generateRandomBase64Url } from 'core/crypto/random'
 import { FILE_KEY_BYTE_LENGTH, FileOfferMetadata } from 'core/models/chat'
 
@@ -102,7 +103,7 @@ export const isOfferedByAnotherPeer = (
 ): boolean =>
   Object.entries(offers).some(
     ([offeringPeerId, offer]) =>
-      offeringPeerId !== peerId && offer.magnetURI === magnetURI
+      offeringPeerId !== peerId && isSameMagnetUri(offer.magnetURI, magnetURI)
   )
 
 /**

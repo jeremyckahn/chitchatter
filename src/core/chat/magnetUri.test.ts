@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { isSafeMagnetUri, magnetUriMaxLength } from 'core/chat/magnetUri'
+import {
+  getMagnetInfoHash,
+  getMagnetKey,
+  isSafeMagnetUri,
+  isSameMagnetUri,
+  magnetUriMaxLength,
+} from 'core/chat/magnetUri'
 import { webTorrentDefaultMagnetUri } from 'core/chat/webTorrentMagnet.fixture'
 
 const infoHash = 'c'.repeat(40)
@@ -106,5 +112,45 @@ describe('isSafeMagnetUri', () => {
     ['an unparseable tracker', `magnet:?${topic}&tr=%`],
   ])('rejects %s', (_label, value) => {
     expect(isSafeMagnetUri(value)).toBe(false)
+  })
+})
+
+describe('getMagnetInfoHash / getMagnetKey / isSameMagnetUri', () => {
+  // 20 bytes of 0xcc = 'c'.repeat(40) in hex and 'ZTGM'.repeat(8) (32 chars) in RFC 4648 base32
+  const lowerHex = 'c'.repeat(40)
+  const upperHex = 'C'.repeat(40)
+  const base32OfC = 'ZTGM'.repeat(8)
+
+  it('normalizes hex case, base32 encoding, parameter order, and extra params to the same infohash', () => {
+    const a = `magnet:?xt=urn:btih:${lowerHex}`
+    const b = `magnet:?dn=photo.png&xt=urn:btih:${upperHex}&${tracker('t.example')}`
+    const c = `magnet:?xt=urn:btih:${base32OfC}`
+    const d = `magnet:?xt=urn:btih:${base32OfC.toLowerCase()}&dn=other.png`
+
+    expect(getMagnetInfoHash(a)).toBe(lowerHex)
+    expect(getMagnetInfoHash(b)).toBe(lowerHex)
+    expect(getMagnetInfoHash(c)).toBe(lowerHex)
+    expect(getMagnetInfoHash(d)).toBe(lowerHex)
+
+    expect(getMagnetKey(a)).toBe(`btih:${lowerHex}`)
+    expect(isSameMagnetUri(a, b)).toBe(true)
+    expect(isSameMagnetUri(a, c)).toBe(true)
+    expect(isSameMagnetUri(b, d)).toBe(true)
+  })
+
+  it('distinguishes different infohashes', () => {
+    expect(
+      isSameMagnetUri(
+        `magnet:?xt=urn:btih:${'a'.repeat(40)}`,
+        `magnet:?xt=urn:btih:${'b'.repeat(40)}`
+      )
+    ).toBe(false)
+  })
+
+  it('falls back to exact string comparison for non-btih URIs', () => {
+    expect(getMagnetInfoHash('magnet:synthetic')).toBeNull()
+    expect(getMagnetKey('magnet:synthetic')).toBe('magnet:synthetic')
+    expect(isSameMagnetUri('magnet:synthetic', 'magnet:synthetic')).toBe(true)
+    expect(isSameMagnetUri('magnet:a', 'magnet:b')).toBe(false)
   })
 })
