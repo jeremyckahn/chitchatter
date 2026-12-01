@@ -14,6 +14,8 @@
 > - **Pull requests and feature requests that add new functionality will be deferred** (left open but not reviewed or merged) until this notice is removed.
 > - Bug fixes, security fixes and documentation improvements are still welcome. Please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you find a bug.
 
+---
+
 Chitchatter is a free (as in both price and freedom) communication tool. Designed to be the simplest way to connect with others privately and securely, it is:
 
 - Fully open source (licensed under [GPL v2](./LICENSE))
