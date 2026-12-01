@@ -28,5 +28,7 @@ export const useDelayedFlag = (
     return () => clearTimeout(timeoutId)
   }, [flag, delay])
 
-  return isDelayedFlagOn
+  // The state is only cleared in an effect, after the render that turned
+  // `flag` off; gating on `flag` turns the result off in that same render.
+  return flag && isDelayedFlagOn
 }

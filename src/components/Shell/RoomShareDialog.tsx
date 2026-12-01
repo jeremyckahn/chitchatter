@@ -15,7 +15,7 @@ import CloseIcon from '@mui/icons-material/Close'
 
 import { useDelayedFlag } from 'hooks/useDelayedFlag'
 import { AlertOptions } from 'models/shell'
-import { useEffect, useState, SyntheticEvent } from 'react'
+import { useEffect, useRef, useState, SyntheticEvent } from 'react'
 import { sleep } from 'core/lib/sleep'
 import { encryption } from 'core/crypto/Encryption'
 
@@ -39,7 +39,20 @@ export function RoomShareDialog(props: RoomShareDialogProps) {
   const [passThrottled, setPassThrottled] = useState(false)
   const [isVerifying, setIsVerifying] = useState(false)
   const showVerifyingProgress = useDelayedFlag(isVerifying)
+
+  // Identifies the current password check. The check is deliberately slow, so
+  // the user can close the dialog or copy the password-free URL while it runs;
+  // bumping this discards that check, which must then not copy the secret link
+  // over whatever the user chose instead.
+  const verificationIdRef = useRef(0)
+
+  const discardPendingVerification = () => {
+    verificationIdRef.current++
+    setIsVerifying(false)
+  }
+
   const handleClose = () => {
+    discardPendingVerification()
     props.handleClose()
     setPassword('')
   }
@@ -55,6 +68,9 @@ export function RoomShareDialog(props: RoomShareDialogProps) {
   const [url = ''] = window.location.href.split('#')
 
   const copyWithPass = async () => {
+    const verificationId = ++verificationIdRef.current
+    const isDiscarded = () => verificationId !== verificationIdRef.current
+
     setIsVerifying(true)
 
     let encoded: string
@@ -64,14 +80,18 @@ export function RoomShareDialog(props: RoomShareDialogProps) {
       encoded = await encryption.encodePassword(props.roomId, password)
     } catch (error) {
       console.error(error)
+      if (isDiscarded()) return
+
       props.showAlert("Couldn't verify the password. Please try again.", {
         severity: 'error',
       })
 
       return
     } finally {
-      setIsVerifying(false)
+      if (!isDiscarded()) setIsVerifying(false)
     }
+
+    if (isDiscarded()) return
 
     if (encoded === props.password) {
       const params = new URLSearchParams()
@@ -98,6 +118,8 @@ export function RoomShareDialog(props: RoomShareDialogProps) {
   }
 
   const copyWithoutPass = async () => {
+    discardPendingVerification()
+
     await props.copyToClipboard(
       url,
       isAdvanced

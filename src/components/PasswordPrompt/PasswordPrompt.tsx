@@ -62,6 +62,16 @@ export const PasswordPrompt = ({
     }
   }, [])
 
+  // The field is disabled while unlocking, which drops focus. Hand it back once
+  // a failed attempt re-enables it, so the user can retype straight away.
+  const passwordInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (errorMessage !== undefined && !isUnlocking) {
+      passwordInputRef.current?.focus()
+    }
+  }, [errorMessage, isUnlocking])
+
   const queryParams = useMemo(
     () => new URLSearchParams(window.location.search),
     []
@@ -97,6 +107,7 @@ export const PasswordPrompt = ({
 
   const handlePasswordChange = (e: ChangeEvent<HTMLInputElement>) => {
     setPassword(e.target.value)
+    setErrorMessage(undefined)
   }
 
   const handleGoBackClick = () => {
@@ -135,6 +146,7 @@ export const PasswordPrompt = ({
             variant="outlined"
             value={password}
             onChange={handlePasswordChange}
+            inputRef={passwordInputRef}
             disabled={isUnlocking}
             error={errorMessage !== undefined}
             helperText={errorMessage}

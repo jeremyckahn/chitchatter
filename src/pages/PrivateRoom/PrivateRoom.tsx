@@ -41,7 +41,10 @@ const readRoomLinkParams = (): RoomLinkParams => {
   return { secret: urlParams.get('secret'), pwd: urlParams.get('pwd') }
 }
 
-const initialSecretSource = ({ secret, pwd }: RoomLinkParams) =>
+const initialSecretSource = ({
+  secret,
+  pwd,
+}: RoomLinkParams): RoomSecretSource =>
   secret !== null || (pwd !== null && pwd.length > 0)
     ? RoomSecretSource.LINK
     : RoomSecretSource.PROMPT
@@ -119,7 +122,7 @@ export function PrivateRoom({ userId }: PublicRoomProps) {
     }
   }, [linkParams, roomId])
 
-  const handlePasswordEntered = async (password: string) => {
+  const handlePasswordEntered = async (password: string): Promise<void> => {
     if (password.length === 0) return
 
     setSecret(await encryption.encodePassword(roomId, password))

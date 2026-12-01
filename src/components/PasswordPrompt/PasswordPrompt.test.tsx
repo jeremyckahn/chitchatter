@@ -125,6 +125,26 @@ describe('PasswordPrompt', () => {
     expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled()
   })
 
+  test('refocuses the field after a failed unlock and clears the error on edit', async () => {
+    const onPasswordEntered = vi.fn(async () => {
+      throw new Error('derivation failed')
+    })
+
+    renderPrompt(onPasswordEntered)
+
+    await userEvent.type(getPasswordField(), 'sunshine42{Enter}')
+    await screen.findByText(unlockFailedMessage)
+
+    // Disabling the field while unlocking dropped focus; the user should be
+    // able to retype without clicking back into it.
+    expect(getPasswordField()).toHaveFocus()
+
+    await userEvent.keyboard('!')
+
+    expect(screen.queryByText(unlockFailedMessage)).not.toBeInTheDocument()
+    expect(getPasswordField()).toHaveValue('sunshine42!')
+  })
+
   test('shows a notice when one is given', () => {
     renderPrompt(async () => {}, 'This room link could not be read.')
 

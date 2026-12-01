@@ -68,4 +68,28 @@ describe('useDelayedFlag', () => {
 
     expect(result.current).toBe(false)
   })
+
+  test('is already off in the render that turns the flag off', () => {
+    // Regression: the state was cleared only by an effect, so the render that
+    // turned the flag off still returned true and a re-enabled button briefly
+    // showed its progress label.
+    const renders: { flag: boolean; isOn: boolean }[] = []
+    const { rerender } = renderHook(
+      ({ flag }: { flag: boolean }) => {
+        const isOn = useDelayedFlag(flag)
+
+        renders.push({ flag, isOn })
+
+        return isOn
+      },
+      { initialProps: { flag: true } }
+    )
+
+    act(() => {
+      vi.advanceTimersByTime(progressIndicatorDelay)
+    })
+    rerender({ flag: false })
+
+    expect(renders.filter(({ flag, isOn }) => !flag && isOn)).toEqual([])
+  })
 })

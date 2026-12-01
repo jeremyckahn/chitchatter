@@ -88,6 +88,52 @@ describe('RoomShareDialog', () => {
     vi.useRealTimers()
   })
 
+  test.each([
+    {
+      action: 'copies the password-free URL',
+      interrupt: () =>
+        userEvent.click(
+          screen.getByRole('button', {
+            name: 'Copy room URL. Password required to access room.',
+          })
+        ),
+    },
+    {
+      action: 'closes the dialog',
+      interrupt: () =>
+        userEvent.click(screen.getByRole('button', { name: 'close' })),
+    },
+  ])(
+    'does not copy the secret link when the user $action mid-verification',
+    async ({ interrupt }) => {
+      let resolveSecret: (secret: string) => void = () => {}
+
+      vi.mocked(encryption.encodePassword).mockReturnValue(
+        new Promise<string>(resolve => {
+          resolveSecret = resolve
+        })
+      )
+      const { copyToClipboard, showAlert } = renderDialog()
+
+      await openAdvancedAndEnter('sunshine42')
+      await userEvent.click(copyWithPasswordButton())
+      await interrupt()
+
+      // Regression: the check kept running and, once it resolved, copied the
+      // secret link over whatever the user had chosen instead.
+      await act(async () => {
+        resolveSecret(roomSecret)
+      })
+
+      expect(copyToClipboard).not.toHaveBeenCalledWith(
+        expect.stringContaining('secret='),
+        expect.anything(),
+        expect.anything()
+      )
+      expect(showAlert).not.toHaveBeenCalled()
+    }
+  )
+
   test('rejects a password that derives a different secret', async () => {
     vi.mocked(encryption.encodePassword).mockResolvedValue('v2.other')
     const { copyToClipboard, showAlert } = renderDialog()
