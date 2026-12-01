@@ -58,6 +58,7 @@ e2e/
 │   ├── file-offer-replay.test.ts # Replayed file offers cannot destroy shared files
 │   ├── forged-transcript.test.ts # A hostile first peer's history cannot make a newcomer contact its server
 │   ├── home.test.ts             # Home page tests
+│   ├── private-room.test.ts     # Room passwords gate peers; old, shared and unreadable room links
 │   ├── room.test.ts             # Room functionality tests
 │   └── settings.test.ts         # Settings and preferences tests
 └── README.md                    # This file
