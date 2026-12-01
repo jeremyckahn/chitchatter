@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 
 import { Browser, BrowserContext, Page, expect, test } from '@playwright/test'
 
@@ -18,9 +18,26 @@ const peerConnectTimeout = 45_000
 
 const privateRoomEmptyHint = /Not seeing anyone\?/
 
-/** The secret a client from before the work factor put in a room link. */
-const legacyRoomSecret = (roomId: string, roomPassword: string): string =>
-  createHash('sha256').update(`${roomId}_${roomPassword}`).digest('base64')
+/**
+ * The secret a client from before the work factor put in a room link. This is
+ * the fast, unstretched digest the fix moved away from; the test rebuilds it
+ * only to prove that such links keep working. It is computed in the page with
+ * WebCrypto, exactly as those clients did.
+ */
+const legacyRoomSecret = (
+  page: Page,
+  roomId: string,
+  roomPassword: string
+): Promise<string> =>
+  page.evaluate(
+    async ([id, secret]) => {
+      const data = new TextEncoder().encode(`${id}_${secret}`)
+      const digest = await crypto.subtle.digest('SHA-256', data)
+
+      return btoa(String.fromCharCode(...new Uint8Array(digest)))
+    },
+    [roomId, roomPassword] as const
+  )
 
 const roomLink = (roomId: string, hashParams?: Record<string, string>) =>
   hashParams === undefined
@@ -129,9 +146,9 @@ test.describe('Private rooms', () => {
 
     await joinWithPassword(alice, roomId, password)
 
-    await bob.goto(
-      roomLink(roomId, { secret: legacyRoomSecret(roomId, password) })
-    )
+    const legacySecret = await legacyRoomSecret(alice, roomId, password)
+
+    await bob.goto(roomLink(roomId, { secret: legacySecret }))
     await expect(getMessageInput(bob)).toBeVisible({ timeout: 15_000 })
     await expect(bob.getByRole('textbox', { name: 'Password' })).toHaveCount(0)
 
@@ -174,7 +191,9 @@ test.describe('Private rooms', () => {
     // Only the stretched (v2) secret may leave the browser, never the legacy
     // digest that is cheap to test password guesses against.
     expect(copiedSecret).toMatch(/^v2\./)
-    expect(copiedSecret).not.toBe(legacyRoomSecret(roomId, password))
+    expect(copiedSecret).not.toBe(
+      await legacyRoomSecret(alice, roomId, password)
+    )
 
     await bob.goto(`${copiedLink.pathname}${copiedLink.hash}`)
     await expect(getMessageInput(bob)).toBeVisible({ timeout: 15_000 })
