@@ -11,6 +11,7 @@ import {
   StorageAdapter,
 } from 'core/adapters/types'
 import { FileHandle } from 'core/chat/fileOffers'
+import { getMagnetKey } from 'core/chat/magnetUri'
 import { time } from 'core/lib/Time'
 import { getSharedAudio } from 'lib/Audio'
 import type { FileTransfer } from 'secure-file-transfer'
@@ -61,10 +62,12 @@ export interface FileTransferSource {
 }
 
 interface SharedMagnetRecord {
-  /** Torrents this client started with `offer`. */
+  /** Torrents this client started with `offer`, keyed by canonical magnet key. */
   originated: Set<string>
-  /** Magnets that are inline media in some room's transcript. */
+  /** Magnets that are inline media in some room's transcript, keyed by canonical magnet key. */
   inlineMedia: Set<string>
+  /** Latest raw magnet URI handed to `fileTransfer.offer` per canonical magnet key. */
+  rawByKey: Map<string, string>
 }
 
 const recordsBySource = new WeakMap<FileTransferSource, SharedMagnetRecord>()
@@ -85,6 +88,7 @@ const getSharedMagnetRecord = (source: FileTransferSource) => {
   const created: SharedMagnetRecord = {
     originated: new Set(),
     inlineMedia: new Set(),
+    rawByKey: new Map(),
   }
 
   recordsBySource.set(source, created)
@@ -103,7 +107,16 @@ export const createWebFileTransfer = (
   fileTransferService: FileTransferSource
 ): FileTransferAdapter => {
   const { fileTransfer } = fileTransferService
-  const { originated, inlineMedia } = getSharedMagnetRecord(fileTransferService)
+  const { originated, inlineMedia, rawByKey } =
+    getSharedMagnetRecord(fileTransferService)
+
+  const resolveRawMagnet = (magnetURI: string) => {
+    if (fileTransfer.isOffering(magnetURI)) return magnetURI
+
+    const known = rawByKey.get(getMagnetKey(magnetURI))
+
+    return known && fileTransfer.isOffering(known) ? known : magnetURI
+  }
 
   return {
     offer: async (files: readonly FileHandle[], fileKey: string) => {
@@ -111,32 +124,42 @@ export const createWebFileTransfer = (
         files as unknown as File[],
         fileKey
       )
+      const key = getMagnetKey(magnetURI)
 
-      originated.add(magnetURI)
+      originated.add(key)
+      rawByKey.set(key, magnetURI)
 
       return magnetURI
     },
     rescind: async (magnetURI: string) => {
-      originated.delete(magnetURI)
-      inlineMedia.delete(magnetURI)
+      const target = resolveRawMagnet(magnetURI)
+      const key = getMagnetKey(magnetURI)
 
-      await fileTransfer.rescind(magnetURI)
+      originated.delete(key)
+      inlineMedia.delete(key)
+      rawByKey.delete(key)
+
+      await fileTransfer.rescind(target)
     },
     rescindAll: async () => {
       originated.clear()
       inlineMedia.clear()
+      rawByKey.clear()
 
       await fileTransfer.rescindAll()
     },
-    isOffering: (magnetURI: string) => fileTransfer.isOffering(magnetURI),
-    isOriginated: (magnetURI: string) => originated.has(magnetURI),
+    isOffering: (magnetURI: string) =>
+      fileTransfer.isOffering(resolveRawMagnet(magnetURI)),
+    isOriginated: (magnetURI: string) =>
+      originated.has(getMagnetKey(magnetURI)),
     trackInlineMedia: (magnetURI: string) => {
-      inlineMedia.add(magnetURI)
+      inlineMedia.add(getMagnetKey(magnetURI))
     },
     untrackInlineMedia: (magnetURI: string) => {
-      inlineMedia.delete(magnetURI)
+      inlineMedia.delete(getMagnetKey(magnetURI))
     },
-    isInlineMedia: (magnetURI: string) => inlineMedia.has(magnetURI),
+    isInlineMedia: (magnetURI: string) =>
+      inlineMedia.has(getMagnetKey(magnetURI)),
   }
 }
 
