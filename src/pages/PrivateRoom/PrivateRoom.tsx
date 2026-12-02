@@ -51,6 +51,14 @@ const initialSecretSource = ({
 
 export function PrivateRoom({ userId }: PublicRoomProps) {
   const { roomId = '' } = useParams()
+
+  // Keying on the room ID remounts the page when the route's room changes, so
+  // room-scoped state (the secret, the link parameters) is not carried over.
+  return <PrivateRoomContent key={roomId} userId={userId} />
+}
+
+function PrivateRoomContent({ userId }: PublicRoomProps) {
+  const { roomId = '' } = useParams()
   const { setTitle } = useContext(ShellContext)
   const canMount = useThrottledRoomMount(roomId)
 

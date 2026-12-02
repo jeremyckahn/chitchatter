@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { encryption } from 'core/crypto/Encryption'
@@ -39,6 +39,23 @@ const renderPrivateRoom = (hash = '') => {
     </MemoryRouter>
   )
 }
+
+const renderPrivateRoomWithNavigation = (initialRoomId: string) =>
+  render(
+    <MemoryRouter initialEntries={[`/private/${initialRoomId}`]}>
+      <Routes>
+        <Route
+          path="/private/:roomId"
+          element={
+            <>
+              <PrivateRoom userId="user-1" />
+              <Link to="/private/other-room">Go to other room</Link>
+            </>
+          }
+        />
+      </Routes>
+    </MemoryRouter>
+  )
 
 const expectRoomJoinedWith = async (secret: string) => {
   expect(await screen.findByTestId('room')).toHaveTextContent(
@@ -114,6 +131,21 @@ describe('PrivateRoom', () => {
       roomId,
       'sunshine42'
     )
+  })
+
+  test('starts fresh when the room ID changes without a reload', async () => {
+    renderPrivateRoomWithNavigation(roomId)
+
+    await userEvent.type(screen.getByLabelText('Password'), 'sunshine42{Enter}')
+    await expectRoomJoinedWith(currentSecret)
+
+    await userEvent.click(
+      screen.getByRole('link', { name: 'Go to other room' })
+    )
+
+    // Regression: the previous room's secret was reused for the new room.
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument()
+    expect(screen.queryByTestId('room')).not.toBeInTheDocument()
   })
 
   test('clears the secret from the address bar', async () => {
