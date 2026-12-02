@@ -445,6 +445,7 @@ export const Shell = ({ appNeedsUpdate, children, userPeerId }: ShellProps) => {
                         peerAudioChannelState={audioChannelState}
                         peerAudioChannels={peerAudioChannels}
                         connectionTestResults={connectionTestResults}
+                        isPrivateRoom={password !== undefined}
                       />
                     </RoomFileTransferContext.Provider>
                   </ErrorBoundary>

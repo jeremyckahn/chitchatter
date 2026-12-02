@@ -59,6 +59,7 @@ e2e/
 │   ├── forged-transcript.test.ts # A hostile first peer's history cannot make a newcomer contact its server
 │   ├── home.test.ts             # Home page tests
 │   ├── peer-list-download-seeding.test.ts # A peer-list download stops seeding on withdrawal and on leaving
+│   ├── private-room.test.ts     # Room passwords gate peers; old, shared and unreadable room links
 │   ├── room.test.ts             # Room functionality tests
 │   └── settings.test.ts         # Settings and preferences tests
 └── README.md                    # This file
@@ -100,6 +101,7 @@ e2e/
 
 - A peer replaying another peer's magnet URI, then withdrawing or leaving, must not make anyone destroy the shared file
 - Inline media in the transcript must survive the same attack, whatever the attacker claims about it
+- An image shared through the file button is two torrents, and stopping the share ends only the offered one
 - The sharer can still withdraw their own offer
 
 These tests need a peer that does something the app's UI cannot: write a file offer for a magnet URI it did not create. See [Testing against a hostile peer](#testing-against-a-hostile-peer).

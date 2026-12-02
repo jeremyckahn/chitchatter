@@ -250,6 +250,57 @@ test.describe("A peer replaying another peer's magnet URI", () => {
     })
   })
 
+  test('shares an image as two torrents, and stopping the share ends only the offered one', async ({
+    browser,
+  }) => {
+    const { page: alice, roomUrl, roomId } = await createPublicRoom(browser)
+
+    // Joined first, so that it is in the room to see the image being posted
+    const observer = await joinAsAttacker(browser, roomId)
+
+    await expect
+      .poll(() => observer.getPeerCount(), { timeout: connectionTimeout })
+      .toBe(1)
+
+    await share(alice, {
+      name: pixelAltText,
+      mimeType: 'image/png',
+      buffer: pixelPng,
+    })
+
+    const offered = await waitForSingleOffer(observer)
+
+    await expect
+      .poll(() => observer.getInlineMediaFiles(), {
+        message: 'The observer never saw the image being posted',
+        timeout: connectionTimeout,
+      })
+      .toHaveLength(1)
+
+    const posted = itemAt(await observer.getInlineMediaFiles(), 0)
+
+    // Each is encrypted with a key of its own, so they are different torrents.
+    // That is why nothing has to keep the offer seeded for the transcript's
+    // sake once the offer ends.
+    expect(offered.fileKey).not.toBe(posted.fileKey)
+    expect(offered.magnetURI).not.toBe(posted.magnetURI)
+
+    await alice.getByTestId('FolderIcon').click()
+    await settle(alice)
+
+    await expect(
+      downloadFileAsLateJoiner(browser, offered, 6_000)
+    ).rejects.toThrow(/no peer is seeding it/)
+
+    // The image in the chat is untouched: someone who arrives afterwards is
+    // backfilled the transcript and fetches it
+    const carol = await openPage(browser, roomUrl)
+
+    await expect(carol.getByAltText(pixelAltText)).toBeVisible({
+      timeout: connectionTimeout,
+    })
+  })
+
   test('still lets the sharer withdraw their own offer', async ({
     browser,
   }) => {

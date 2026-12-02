@@ -177,14 +177,16 @@ describe('shouldRescindOffer', () => {
     ).toBe(true)
   })
 
-  it('spares an all-inline-media offer, which stays reachable in the transcript', () => {
+  it('rescinds an all-inline-media offer like any other', () => {
+    // The flag is written by the offering peer. What keeps media seeded is the
+    // receiver's own transcript, which reaches this function as `isProtected`.
     expect(
       shouldRescindOffer(
         { magnetURI: 'magnet:a', fileKey, isAllInlineMedia: true },
         isOffering,
         notProtected
       )
-    ).toBe(false)
+    ).toBe(true)
   })
 
   it('spares a protected magnet even when the peer says it is not inline media', () => {
@@ -245,6 +247,22 @@ describe('isOfferedByAnotherPeer', () => {
 
   it('is false when nobody offers anything', () => {
     expect(isOfferedByAnotherPeer({}, 'peer-1', 'magnet:a')).toBe(false)
+  })
+
+  it('matches alternate magnet URI spellings of the same infohash', () => {
+    const hash = 'a'.repeat(40)
+    const canonical = `magnet:?xt=urn:btih:${hash}`
+    const alternate = `magnet:?dn=file.bin&xt=urn:btih:${hash.toUpperCase()}`
+
+    expect(
+      isOfferedByAnotherPeer(
+        {
+          'peer-2': { magnetURI: canonical, fileKey, isAllInlineMedia: false },
+        },
+        'peer-1',
+        alternate
+      )
+    ).toBe(true)
   })
 })
 

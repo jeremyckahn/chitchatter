@@ -1,6 +1,7 @@
 import Alert, { AlertColor } from '@mui/material/Alert'
 import Button from '@mui/material/Button'
 import Checkbox from '@mui/material/Checkbox'
+import CircularProgress from '@mui/material/CircularProgress'
 import Dialog from '@mui/material/Dialog'
 import DialogActions from '@mui/material/DialogActions'
 import DialogContent from '@mui/material/DialogContent'
@@ -12,8 +13,9 @@ import TextField from '@mui/material/TextField'
 import Tooltip from '@mui/material/Tooltip'
 import CloseIcon from '@mui/icons-material/Close'
 
+import { useDelayedFlag } from 'hooks/useDelayedFlag'
 import { AlertOptions } from 'models/shell'
-import { useEffect, useState, SyntheticEvent } from 'react'
+import { useEffect, useRef, useState, SyntheticEvent } from 'react'
 import { sleep } from 'core/lib/sleep'
 import { encryption } from 'core/crypto/Encryption'
 
@@ -35,7 +37,22 @@ export function RoomShareDialog(props: RoomShareDialogProps) {
   const [isUnderstood, setIsUnderstood] = useState(false)
   const [password, setPassword] = useState('')
   const [passThrottled, setPassThrottled] = useState(false)
+  const [isVerifying, setIsVerifying] = useState(false)
+  const showVerifyingProgress = useDelayedFlag(isVerifying)
+
+  // Identifies the current password check. The check is deliberately slow, so
+  // the user can close the dialog or copy the password-free URL while it runs;
+  // bumping this discards that check, which must then not copy the secret link
+  // over whatever the user chose instead.
+  const verificationIdRef = useRef(0)
+
+  const discardPendingVerification = () => {
+    verificationIdRef.current++
+    setIsVerifying(false)
+  }
+
   const handleClose = () => {
+    discardPendingVerification()
     props.handleClose()
     setPassword('')
   }
@@ -51,7 +68,30 @@ export function RoomShareDialog(props: RoomShareDialogProps) {
   const [url = ''] = window.location.href.split('#')
 
   const copyWithPass = async () => {
-    const encoded = await encryption.encodePassword(props.roomId, password)
+    const verificationId = ++verificationIdRef.current
+    const isDiscarded = () => verificationId !== verificationIdRef.current
+
+    setIsVerifying(true)
+
+    let encoded: string
+
+    try {
+      // Deliberately slow: the same derivation that protects the room.
+      encoded = await encryption.encodePassword(props.roomId, password)
+    } catch (error) {
+      console.error(error)
+      if (isDiscarded()) return
+
+      props.showAlert("Couldn't verify the password. Please try again.", {
+        severity: 'error',
+      })
+
+      return
+    } finally {
+      if (!isDiscarded()) setIsVerifying(false)
+    }
+
+    if (isDiscarded()) return
 
     if (encoded === props.password) {
       const params = new URLSearchParams()
@@ -78,6 +118,8 @@ export function RoomShareDialog(props: RoomShareDialogProps) {
   }
 
   const copyWithoutPass = async () => {
+    discardPendingVerification()
+
     await props.copyToClipboard(
       url,
       isAdvanced
@@ -92,7 +134,7 @@ export function RoomShareDialog(props: RoomShareDialogProps) {
   const handleFormSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault()
 
-    if (!passThrottled) copyWithPass()
+    if (!passThrottled && !isVerifying) copyWithPass()
   }
 
   return (
@@ -158,7 +200,7 @@ export function RoomShareDialog(props: RoomShareDialogProps) {
               fullWidth
               variant="standard"
               value={password}
-              disabled={!isUnderstood}
+              disabled={!isUnderstood || isVerifying}
               onChange={e => setPassword(e.target.value)}
             />
           </DialogContent>
@@ -167,15 +209,26 @@ export function RoomShareDialog(props: RoomShareDialogProps) {
           {isAdvanced ? (
             <Tooltip title="Copy room URL with password. No password entry required to access room.">
               <span>
+                {/* Submitting the form is what copies; an onClick here as well
+                    ran the (slow) password check twice per click. */}
                 <Button
                   type="submit"
-                  onClick={copyWithPass}
                   color="error"
                   disabled={
-                    password.length === 0 || !isUnderstood || passThrottled
+                    password.length === 0 ||
+                    !isUnderstood ||
+                    passThrottled ||
+                    isVerifying
+                  }
+                  startIcon={
+                    showVerifyingProgress ? (
+                      <CircularProgress size={16} color="inherit" />
+                    ) : undefined
                   }
                 >
-                  Copy URL with password
+                  {showVerifyingProgress
+                    ? 'Verifying password…'
+                    : 'Copy URL with password'}
                 </Button>
               </span>
             </Tooltip>
