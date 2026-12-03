@@ -11,8 +11,12 @@ import { useThrottledRoomMount } from 'hooks/useThrottledRoomMount'
 import { encryption } from 'core/crypto/Encryption'
 import { notification } from 'services/Notification'
 
-interface PublicRoomProps {
+interface PrivateRoomProps {
   userId: string
+}
+
+interface PrivateRoomContentProps extends PrivateRoomProps {
+  roomId: string
 }
 
 /** Where the room secret comes from, while it is not yet known. */
@@ -49,16 +53,15 @@ const initialSecretSource = ({
     ? RoomSecretSource.LINK
     : RoomSecretSource.PROMPT
 
-export function PrivateRoom({ userId }: PublicRoomProps) {
+export function PrivateRoom({ userId }: PrivateRoomProps) {
   const { roomId = '' } = useParams()
 
   // Keying on the room ID remounts the page when the route's room changes, so
   // room-scoped state (the secret, the link parameters) is not carried over.
-  return <PrivateRoomContent key={roomId} userId={userId} />
+  return <PrivateRoomContent key={roomId} roomId={roomId} userId={userId} />
 }
 
-function PrivateRoomContent({ userId }: PublicRoomProps) {
-  const { roomId = '' } = useParams()
+function PrivateRoomContent({ roomId, userId }: PrivateRoomContentProps) {
   const { setTitle } = useContext(ShellContext)
   const canMount = useThrottledRoomMount(roomId)
 
