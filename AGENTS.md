@@ -223,9 +223,13 @@ typo that type-checks.
 ### Linting and Formatting
 
 - **All code must pass ESLint with zero warnings**
-- Run linting with: `npm run lint`
+- Run linting with: `npm run lint` (it only checks; `npm run lint:fix`
+  applies ESLint's automatic fixes)
 - **All code must be formatted with Prettier**
-- Run formatting with: `npm run prettier`
+- Run formatting with: `npm run prettier`, and check it with
+  `npm run check:format`
+- CI runs `npm run lint` and `npm run check:format`, so a violation fails the
+  build even if a local pre-commit hook was skipped
 - Fix all linting issues before committing code
 - Use ESLint disable comments sparingly and only when absolutely necessary
 - Always include a comment explaining why ESLint is being disabled
