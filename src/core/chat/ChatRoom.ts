@@ -473,6 +473,7 @@ export class ChatRoom extends EventTarget {
     }
 
     this.trackedInlineMedia.clear()
+    this.sentInlineMediaKeys.clear()
 
     // Our file offers are only reachable while we are in the room, so leaving
     // ends the seeding. A direct-message room shares the group room's file
@@ -587,6 +588,13 @@ export class ChatRoom extends EventTarget {
       const fileKey = generateFileKey()
       const magnetURI = await this.adapters.fileTransfer.offer(files, fileKey)
 
+      // Left while the offer was being made: nothing will post or rescind it.
+      if (this.hasLeft) {
+        this.stopSeeding(magnetURI)
+
+        return
+      }
+
       this.sentInlineMediaKeys.add(getMagnetKey(magnetURI))
 
       const unsentInlineMedia: UnsentInlineMedia = {
@@ -673,6 +681,14 @@ export class ChatRoom extends EventTarget {
 
     const fileKey = generateFileKey()
     const magnetURI = await this.adapters.fileTransfer.offer(files, fileKey)
+
+    // Left while the offer was being made, so `leave()` has already rescinded
+    // everything it knew about. Nothing else would ever end this one.
+    if (this.hasLeft) {
+      this.stopSeeding(magnetURI)
+
+      return
+    }
 
     this.setSelfFileOffer({ magnetURI, fileKey }, files)
 
