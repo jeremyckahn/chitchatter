@@ -39,6 +39,7 @@ const base32ToHex = (value: string): string => {
 
   for (const ch of value.toUpperCase()) {
     const idx = base32Alphabet.indexOf(ch)
+
     bits = (bits << 5) | idx
     bitCount += 5
 
