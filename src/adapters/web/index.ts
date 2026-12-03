@@ -64,8 +64,12 @@ export interface FileTransferSource {
 interface SharedMagnetRecord {
   /** Torrents this client started with `offer`, keyed by canonical magnet key. */
   originated: Set<string>
-  /** Magnets that are inline media in some room's transcript, keyed by canonical magnet key. */
-  inlineMedia: Set<string>
+  /**
+   * Magnets that are inline media in some room's transcript, keyed by
+   * canonical magnet key, with how many rooms show each. A magnet is forgotten
+   * only once the last of them lets go.
+   */
+  inlineMedia: Map<string, number>
   /** Latest raw magnet URI handed to `fileTransfer.offer` per canonical magnet key. */
   rawByKey: Map<string, string>
 }
@@ -87,7 +91,7 @@ const getSharedMagnetRecord = (source: FileTransferSource) => {
 
   const created: SharedMagnetRecord = {
     originated: new Set(),
-    inlineMedia: new Set(),
+    inlineMedia: new Map(),
     rawByKey: new Map(),
   }
 
@@ -135,8 +139,9 @@ export const createWebFileTransfer = (
       const target = resolveRawMagnet(magnetURI)
       const key = getMagnetKey(magnetURI)
 
+      // The inline-media count is left alone: it belongs to the rooms that
+      // show the magnet, and each releases its own claim when it stops.
       originated.delete(key)
-      inlineMedia.delete(key)
       rawByKey.delete(key)
 
       await fileTransfer.rescind(target)
@@ -153,10 +158,22 @@ export const createWebFileTransfer = (
     isOriginated: (magnetURI: string) =>
       originated.has(getMagnetKey(magnetURI)),
     trackInlineMedia: (magnetURI: string) => {
-      inlineMedia.add(getMagnetKey(magnetURI))
+      const key = getMagnetKey(magnetURI)
+
+      inlineMedia.set(key, (inlineMedia.get(key) ?? 0) + 1)
     },
     untrackInlineMedia: (magnetURI: string) => {
-      inlineMedia.delete(getMagnetKey(magnetURI))
+      const key = getMagnetKey(magnetURI)
+      const count = inlineMedia.get(key)
+
+      // Already forgotten, as after `rescindAll`: nothing left to release.
+      if (count === undefined) return
+
+      if (count > 1) {
+        inlineMedia.set(key, count - 1)
+      } else {
+        inlineMedia.delete(key)
+      }
     },
     isInlineMedia: (magnetURI: string) =>
       inlineMedia.has(getMagnetKey(magnetURI)),
