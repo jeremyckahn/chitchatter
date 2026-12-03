@@ -40,8 +40,10 @@ const renderPrivateRoom = (hash = '') => {
   )
 }
 
-const renderPrivateRoomWithNavigation = (initialRoomId: string) =>
-  render(
+const renderPrivateRoomWithNavigation = (initialRoomId: string, hash = '') => {
+  window.history.replaceState(null, '', `/private/${initialRoomId}${hash}`)
+
+  return render(
     <MemoryRouter initialEntries={[`/private/${initialRoomId}`]}>
       <Routes>
         <Route
@@ -56,6 +58,7 @@ const renderPrivateRoomWithNavigation = (initialRoomId: string) =>
       </Routes>
     </MemoryRouter>
   )
+}
 
 const expectRoomJoinedWith = async (secret: string) => {
   expect(await screen.findByTestId('room')).toHaveTextContent(
@@ -145,6 +148,26 @@ describe('PrivateRoom', () => {
 
     // Regression: the previous room's secret was reused for the new room.
     expect(await screen.findByLabelText('Password')).toBeInTheDocument()
+    expect(screen.queryByTestId('room')).not.toBeInTheDocument()
+  })
+
+  test('does not carry an unreadable link notice into the next room', async () => {
+    vi.mocked(encryption.resolveRoomLinkSecret).mockResolvedValue(undefined)
+
+    renderPrivateRoomWithNavigation(roomId, '#secret=garbage')
+
+    expect(await screen.findByText(invalidLinkNotice)).toBeInTheDocument()
+
+    // The open password dialog hides the rest of the page from the
+    // accessibility tree, so the link has to be queried as hidden.
+    await userEvent.click(
+      screen.getByRole('link', { name: 'Go to other room', hidden: true })
+    )
+
+    // The next room has no link of its own, so it asks for the password
+    // without blaming a link it was never given.
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument()
+    expect(screen.queryByText(invalidLinkNotice)).not.toBeInTheDocument()
     expect(screen.queryByTestId('room')).not.toBeInTheDocument()
   })
 
