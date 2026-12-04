@@ -1,12 +1,12 @@
-import {
-  joinRoom,
-  Room,
+import type {
+  AddMediaOptions,
   DataPayload,
   MessageAction,
-  MessageContext,
-  selfId,
-} from '@trystero-p2p/torrent'
-import { joinRoom as baseJoinRoom } from 'trystero'
+  RemoveMediaOptions,
+  Room,
+  Unsubscribe,
+} from '@trystero-p2p/core'
+import { joinRoom, TorrentRoomConfig } from '@trystero-p2p/torrent'
 
 import { sleep } from 'core/lib/sleep'
 import { PeerAction } from 'core/models/network'
@@ -15,16 +15,32 @@ import {
   ActionProgress,
   ActionReceiver,
   ActionSender,
+  MessageContext,
   PeerConnectionType,
   PeerHookType,
+  PeerJoinHandler,
+  PeerLeaveHandler,
   PeerRoomAction,
+  PeerStreamHandler,
   PeerStreamType,
   PeerTransport,
 } from 'core/transport/types'
 
 const streamQueueAddDelay = 1000
 
-export type RoomConfig = Parameters<typeof baseJoinRoom>[0]
+/**
+ * Whether `error` is Trystero's rejection of a send to a peer that is no
+ * longer connected. Trystero types the error it rejects with as
+ * `ActionError`, an `Error` with a `kind`.
+ */
+const isDisconnectedTargetError = (error: unknown): boolean =>
+  error instanceof Error && 'kind' in error && error.kind === 'disconnected'
+
+/**
+ * The configuration this transport joins a room with. `identity` is not the
+ * caller's to choose: see {@link TrysteroTransport}'s constructor.
+ */
+export type RoomConfig = Omit<TorrentRoomConfig, 'identity'>
 
 /**
  * Trystero allows one action per name for the lifetime of the room, so the
@@ -33,32 +49,22 @@ export type RoomConfig = Parameters<typeof baseJoinRoom>[0]
  * {@link TrysteroTransport.makeAction}.
  */
 interface SharedAction {
-  actionObj: MessageAction<any>
+  actionObj: MessageAction<DataPayload>
   eventTarget: EventTarget
+  /** Detaches the progress handler most recently set for this action. */
+  stopProgress: Unsubscribe | null
 }
 
 export class TrysteroTransport implements PeerTransport {
-  /** Trystero's id for this client, shared by every room it joins. */
-  readonly selfId: string = selfId
-
   private room: Room
 
   private roomConfig: RoomConfig
 
-  private peerJoinHandlers: Map<
-    PeerHookType,
-    Exclude<Room['onPeerJoin'], null>
-  > = new Map()
+  private peerJoinHandlers: Map<PeerHookType, PeerJoinHandler> = new Map()
 
-  private peerLeaveHandlers: Map<
-    PeerHookType,
-    Exclude<Room['onPeerLeave'], null>
-  > = new Map()
+  private peerLeaveHandlers: Map<PeerHookType, PeerLeaveHandler> = new Map()
 
-  private peerStreamHandlers: Map<
-    PeerStreamType,
-    Exclude<Room['onPeerStream'], null>
-  > = new Map()
+  private peerStreamHandlers: Map<PeerStreamType, PeerStreamHandler> = new Map()
 
   /**
    * Which peers each join-hook type has already been told about.
@@ -76,36 +82,59 @@ export class TrysteroTransport implements PeerTransport {
 
   private isProcessingPendingStreams = false
 
-  private processPendingStreams = async () => {
+  /**
+   * Runs the queued stream operations in order. One that fails does not stop
+   * the ones after it or leave the queue marked busy, which would keep every
+   * later stream from ever being added. Failures are rethrown together once
+   * the queue is empty. Nothing awaits the queue, so they surface as an
+   * unhandled rejection, as a failed stream did before.
+   */
+  private processPendingStreams = async (): Promise<void> => {
     if (this.isProcessingPendingStreams) return
 
     this.isProcessingPendingStreams = true
 
-    while (this.streamQueue.length > 0) {
-      await this.streamQueue.shift()?.()
+    const failures: unknown[] = []
+
+    try {
+      while (this.streamQueue.length > 0) {
+        const task = this.streamQueue.shift()
+
+        try {
+          await task?.()
+        } catch (error) {
+          failures.push(error)
+        }
+      }
+    } finally {
+      this.isProcessingPendingStreams = false
     }
 
-    this.isProcessingPendingStreams = false
+    if (failures.length > 0) {
+      throw new AggregateError(failures, 'Failed to add a media stream')
+    }
   }
 
   private actions: Partial<Record<string, SharedAction>> = {}
 
   constructor(config: RoomConfig, roomId: string) {
     this.roomConfig = config
-    this.room = joinRoom(this.roomConfig, roomId)
 
-    this.room.onPeerJoin = (...args) => {
-      const [peerId] = args
+    // Trystero's own user identity is ephemeral, a fresh key per page load as
+    // its peer id was before 0.27. Its default persists a key in IndexedDB and
+    // shows the id derived from it to every peer in every room, which would
+    // make one browser recognisable across rooms and visits. Chitchatter has
+    // its own identity, which the user controls, and never reads Trystero's.
+    this.room = joinRoom({ ...this.roomConfig, identity: 'none' }, roomId)
 
+    this.room.onPeerJoin(({ peerId }) => {
       for (const [peerHookType, peerJoinHandler] of this.peerJoinHandlers) {
         this.markJoinAnnounced(peerHookType, peerId)
-        peerJoinHandler(...args)
+        peerJoinHandler(peerId)
       }
-    }
+    })
 
-    this.room.onPeerLeave = (...args) => {
-      const [peerId] = args
-
+    this.room.onPeerLeave(({ peerId }) => {
       // Forgotten on the way out, so that a peer which comes back is announced
       // again rather than treated as one we have already greeted.
       for (const announced of this.announcedJoins.values()) {
@@ -113,15 +142,27 @@ export class TrysteroTransport implements PeerTransport {
       }
 
       for (const [, peerLeaveHandler] of this.peerLeaveHandlers) {
-        peerLeaveHandler(...args)
+        peerLeaveHandler(peerId)
       }
-    }
+    })
 
-    this.room.onPeerStream = (...args) => {
+    this.room.onPeerStream((stream, { peerId, metadata }) => {
       for (const [, peerStreamHandler] of this.peerStreamHandlers) {
-        peerStreamHandler(...args)
+        peerStreamHandler(stream, peerId, metadata)
       }
-    }
+    })
+  }
+
+  /**
+   * Trystero's id for this client: the peer id other peers see its frames
+   * arrive from. It is derived from a key Trystero generates when the room is
+   * joined, so it is only known once that key exists. It is the same for every
+   * room this tab joins under one app id.
+   */
+  getSelfId = async (): Promise<string> => {
+    const { peerId } = await this.room.getSelf()
+
+    return peerId
   }
 
   flush = () => {
@@ -131,14 +172,15 @@ export class TrysteroTransport implements PeerTransport {
   }
 
   leaveRoom = () => {
-    this.room.leave()
+    // `leave()` releases the room synchronously — a new `joinRoom` for it
+    // succeeds straight away — and only its goodbye to peers is awaited.
+    // Nothing here depends on that goodbye arriving, so a failure to deliver
+    // it is ignored rather than left as an unhandled rejection.
+    this.room.leave().catch(() => {})
     this.flush()
   }
 
-  onPeerJoin = (
-    peerHookType: PeerHookType,
-    fn: Exclude<Room['onPeerJoin'], null>
-  ) => {
+  onPeerJoin = (peerHookType: PeerHookType, fn: PeerJoinHandler) => {
     const alreadyConnected = this.getPeers()
 
     this.peerJoinHandlers.set(peerHookType, fn)
@@ -168,10 +210,7 @@ export class TrysteroTransport implements PeerTransport {
     this.announcedJoins = new Map()
   }
 
-  onPeerLeave = (
-    peerHookType: PeerHookType,
-    fn: Exclude<Room['onPeerLeave'], null>
-  ) => {
+  onPeerLeave = (peerHookType: PeerHookType, fn: PeerLeaveHandler) => {
     this.peerLeaveHandlers.set(peerHookType, fn)
   }
 
@@ -179,10 +218,7 @@ export class TrysteroTransport implements PeerTransport {
     this.peerLeaveHandlers = new Map()
   }
 
-  onPeerStream = (
-    peerStreamType: PeerStreamType,
-    fn: Exclude<Room['onPeerStream'], null>
-  ) => {
+  onPeerStream = (peerStreamType: PeerStreamType, fn: PeerStreamHandler) => {
     this.peerStreamHandlers.set(peerStreamType, fn)
   }
 
@@ -202,8 +238,12 @@ export class TrysteroTransport implements PeerTransport {
     const peerConnections: Record<string, PeerConnectionType> = {}
 
     await Promise.all(
-      Object.entries(peers).map(async ([peerId, rtcPeerConnection]) => {
-        const stats = await rtcPeerConnection.getStats()
+      Object.entries(peers).map(async ([peerId, { connection }]) => {
+        // Only a peer reached through another peer has no connection of its
+        // own, and that needs Trystero's `scale()` plugin, which is not used.
+        if (!connection) return
+
+        const stats = await connection.getStats()
         let selectedLocalCandidate
 
         // https://stackoverflow.com/a/61571171/470685
@@ -238,18 +278,29 @@ export class TrysteroTransport implements PeerTransport {
     const eventName = `peerRoomAction.${actionName}`
 
     const shared =
-      this.actions[actionName] ??
-      this.makeSharedAction<T>(actionName, eventName)
+      this.actions[actionName] ?? this.makeSharedAction(actionName, eventName)
 
-    const actionObj = shared.actionObj as MessageAction<T>
-    const { eventTarget } = shared
+    const { actionObj, eventTarget } = shared
 
-    const sender: ActionSender<T> = (data, options) => {
-      return actionObj.send(data, options)
+    // A send aimed at a peer that has just left is dropped rather than
+    // rejected. That is what Trystero did before 0.27 and what
+    // `InMemoryTransport` does: a peer leaving between deciding to message it
+    // and the send is ordinary, not an error for the caller to report.
+    const sender: ActionSender<T> = async (data, options) => {
+      try {
+        await actionObj.send(data, options)
+      } catch (error) {
+        if (options?.target && isDisconnectedTargetError(error)) return
+
+        throw error
+      }
     }
 
+    // Replaces the action's progress handler, as assigning Trystero's
+    // `onReceiveProgress` did before 0.27 turned it into a subscription.
     const progress: ActionProgress = fn => {
-      actionObj.onReceiveProgress = fn
+      shared.stopProgress?.()
+      shared.stopProgress = actionObj.onReceiveProgress(fn)
     }
 
     type ActionParameters = [T, MessageContext]
@@ -285,42 +336,60 @@ export class TrysteroTransport implements PeerTransport {
     return [sender, connectReceiver, progress, detatchDispatchReceiver]
   }
 
-  private makeSharedAction = <T extends DataPayload>(
+  private makeSharedAction = (
     actionName: string,
     eventName: string
   ): SharedAction => {
-    const actionObj = this.room.makeAction<T>(actionName)
+    const actionObj = this.room.makeAction<DataPayload>(actionName)
     const eventTarget = new EventTarget()
 
-    actionObj.onMessage = (data, context) => {
+    actionObj.onMessage((data, { peerId }) => {
+      const context: MessageContext = { peerId }
+
       eventTarget.dispatchEvent(
         new CustomEvent(eventName, { detail: [data, context] })
       )
-    }
+    })
 
-    const shared: SharedAction = { actionObj, eventTarget }
+    const shared: SharedAction = { actionObj, eventTarget, stopProgress: null }
 
     this.actions[actionName] = shared
 
     return shared
   }
 
-  addStream = (
-    stream: Parameters<Room['addStream']>[0],
-    options?: Parameters<Room['addStream']>[1]
-  ) => {
+  addStream = (stream: MediaStream, options?: AddMediaOptions): void => {
     // New streams need to be added as a delayed queue to prevent race
     // conditions on the receiver's end where streams and their metadata get
     // mixed up.
     this.streamQueue.push(
-      () => Promise.all(this.room.addStream(stream, options)),
+      () => this.addStreamToConnectedPeers(stream, options),
       () => sleep(streamQueueAddDelay)
     )
 
-    this.processPendingStreams()
+    void this.processPendingStreams()
   }
 
-  removeStream: Room['removeStream'] = (stream, options) => {
-    return this.room.removeStream(stream, options)
+  /**
+   * Adds `stream` for the peers still connected. Trystero rejects when a peer
+   * leaves while its stream is being set up, which is ordinary — the peers
+   * that stayed still get the stream — so that rejection is dropped, as it is
+   * for a send to a peer that has left.
+   */
+  private addStreamToConnectedPeers = async (
+    stream: MediaStream,
+    options?: AddMediaOptions
+  ): Promise<void> => {
+    try {
+      await this.room.addStream(stream, options)
+    } catch (error) {
+      if (isDisconnectedTargetError(error)) return
+
+      throw error
+    }
+  }
+
+  removeStream = (stream: MediaStream, options?: RemoveMediaOptions): void => {
+    this.room.removeStream(stream, options)
   }
 }

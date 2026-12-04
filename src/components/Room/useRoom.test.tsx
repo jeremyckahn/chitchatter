@@ -20,7 +20,7 @@ vi.mock('../../lib/Audio')
 
 const { trysteroLeave, hangingRescindAll, serviceRtcConfigs } = vi.hoisted(
   () => ({
-    trysteroLeave: vi.fn(),
+    trysteroLeave: vi.fn(async () => {}),
     hangingRescindAll: { current: false },
     // The RTC configuration each service was built with, keyed by the service
     serviceRtcConfigs: new WeakMap<object, RTCConfiguration>(),
@@ -51,20 +51,20 @@ vi.mock('services/FileTransfer', () => ({
 }))
 
 vi.mock('@trystero-p2p/torrent', () => ({
-  selfId: 'self-peer-id',
   joinRoom: () => ({
     makeAction: () => ({
-      send: vi.fn(async () => []),
-      onMessage: null,
-      onReceiveProgress: null,
+      send: vi.fn(async () => {}),
+      onMessage: () => () => {},
+      onReceiveProgress: () => () => {},
     }),
     leave: trysteroLeave,
+    getSelf: async () => ({ peerId: 'self-peer-id' }),
     getPeers: () => ({}),
-    addStream: () => [Promise.resolve()],
+    addStream: async () => {},
     removeStream: () => {},
-    onPeerJoin: null,
-    onPeerLeave: null,
-    onPeerStream: null,
+    onPeerJoin: () => () => {},
+    onPeerLeave: () => () => {},
+    onPeerStream: () => () => {},
   }),
 }))
 

@@ -77,25 +77,22 @@ vi.mock('services/FileTransfer', () => ({
 }))
 
 vi.mock('@trystero-p2p/torrent', () => ({
-  selfId: 'self-peer-id',
   joinRoom: () => ({
     makeAction: () => ({
       send: mockMessagedSender,
-      onMessage: null,
-      onReceiveProgress: null,
+      onMessage: () => () => {},
+      onReceiveProgress: () => () => {},
     }),
     ping: () => Promise.resolve(0),
-    leave: () => {},
-    getPeers: () => [],
-    addStream: () => [Promise.resolve()],
+    leave: async () => {},
+    getSelf: async () => ({ peerId: 'self-peer-id' }),
+    getPeers: () => ({}),
+    addStream: async () => {},
     removeStream: () => {},
-    addTrack: () => [Promise.resolve()],
-    removeTrack: () => {},
-    replaceTrack: () => [Promise.resolve()],
-    onPeerJoin: null,
-    onPeerLeave: null,
-    onPeerStream: null,
-    onPeerTrack: null,
+    replaceTrack: async () => {},
+    onPeerJoin: () => () => {},
+    onPeerLeave: () => () => {},
+    onPeerStream: () => () => {},
   }),
 }))
 

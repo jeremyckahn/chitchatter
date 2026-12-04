@@ -16,22 +16,49 @@ import { useRoomAudio } from './useRoomAudio'
  * with only the sender's `metadata` to say what it is.
  */
 const stub = vi.hoisted(() => {
-  const createStubRoom = () => ({
-    onPeerJoin: null as ((peerId: string) => void) | null,
-    onPeerLeave: null as ((peerId: string) => void) | null,
-    onPeerStream: null as
-      | ((stream: unknown, peerId: string, metadata: unknown) => void)
-      | null,
-    getPeers: () => ({}),
-    makeAction: () => ({
-      send: async () => [],
-      onMessage: null,
-      onReceiveProgress: null,
-    }),
-    leave: () => {},
-    addStream: () => [Promise.resolve()],
-    removeStream: () => {},
-  })
+  type StreamHandler = (
+    stream: unknown,
+    context: { peerId: string; metadata: unknown }
+  ) => void
+
+  type LeaveHandler = (context: { peerId: string }) => void
+
+  const createStubRoom = () => {
+    // What the transport subscribed, kept so a test can play Trystero's part.
+    const handlers: {
+      stream: StreamHandler | null
+      leave: LeaveHandler | null
+    } = { stream: null, leave: null }
+
+    const room = {
+      onPeerJoin: () => () => {},
+      onPeerLeave: (handler: LeaveHandler) => {
+        handlers.leave = handler
+        return () => {}
+      },
+      onPeerStream: (handler: StreamHandler) => {
+        handlers.stream = handler
+        return () => {}
+      },
+      getSelf: async () => ({ peerId: 'self-peer-id' }),
+      getPeers: () => ({}),
+      makeAction: () => ({
+        send: async () => {},
+        onMessage: () => () => {},
+        onReceiveProgress: () => () => {},
+      }),
+      leave: async () => {},
+      addStream: async () => {},
+      removeStream: () => {},
+    }
+
+    return {
+      room,
+      emitStream: (stream: unknown, peerId: string, metadata: unknown) =>
+        handlers.stream?.(stream, { peerId, metadata }),
+      emitLeave: (peerId: string) => handlers.leave?.({ peerId }),
+    }
+  }
 
   const state: { current: ReturnType<typeof createStubRoom> } = {
     current: createStubRoom(),
@@ -40,15 +67,13 @@ const stub = vi.hoisted(() => {
   return {
     createStubRoom,
     state,
-    joinRoom: () => state.current,
+    joinRoom: () => state.current.room,
   }
 })
 
 vi.mock('@trystero-p2p/torrent', () => ({
   joinRoom: stub.joinRoom,
-  selfId: 'self-peer-id',
 }))
-vi.mock('trystero', () => ({ joinRoom: vi.fn() }))
 
 /** Enough of a `MediaStream` for the hook to see that it carries audio. */
 const createAudioStream = () => ({ getAudioTracks: () => [{}] })
@@ -92,13 +117,13 @@ const renderRoomAudio = () => {
 
   const receiveStream = (metadata: unknown, stream = createAudioStream()) => {
     act(() => {
-      trysteroRoom.onPeerStream?.(stream, 'peer-1', metadata)
+      trysteroRoom.emitStream(stream, 'peer-1', metadata)
     })
   }
 
   const disconnectPeer = () => {
     act(() => {
-      trysteroRoom.onPeerLeave?.('peer-1')
+      trysteroRoom.emitLeave('peer-1')
     })
   }
 

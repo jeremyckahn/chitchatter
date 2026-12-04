@@ -9,10 +9,10 @@ import {
   PeerHookType,
   PeerStreamType,
   ActionNamespace,
+  MessageContext,
 } from 'core/transport/types'
 import { isRecord } from 'core/lib/type-guards'
 import { usePeerAction } from 'hooks/usePeerAction'
-import { MessageContext } from 'trystero'
 
 interface UseRoomVideoConfig {
   peerRoom: TrysteroTransport

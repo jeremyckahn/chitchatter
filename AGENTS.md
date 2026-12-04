@@ -24,6 +24,16 @@ When the core needs a platform capability — notifications, sound, storage, fil
 
 Audio, video and screen share are intentionally outside the core and belong in `src/components/Room/`. The core may track _that_ a peer's media is playing, but must never handle a `MediaStream`.
 
+## Only the Latest Client Is Supported
+
+Assume every user runs the latest version of the app. The service worker prompts open tabs to reload when a new version is deployed, and no older client is supported. So:
+
+- A change to the peer protocol or to a dependency's wire format does not need to stay compatible with older clients, and peers on different versions do not need to be able to talk to each other.
+- Do not add compatibility shims or version negotiation for older clients.
+- Do not add tests that only guard against older versions, such as a check that a dependency stays at or above some version. `package.json` already sets the minimum.
+
+This is about clients talking to each other. Data a user has already stored, such as their settings, can still be in an older shape when the latest client loads it, so keep migrating it.
+
 ## Type Safety Is a Core Goal
 
 **Type safety and strictness are core technical goals of this project, not a

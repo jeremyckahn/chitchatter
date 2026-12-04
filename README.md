@@ -41,6 +41,10 @@ Open <https://chitchatter.im/> and join a room to start chatting with anyone els
 
 **No API server required**: Chitchatter works completely without any API server or backend infrastructure. All communication happens directly between your browser and other users' browsers. While an optional API server is available for enhanced connectivity features, you can always use Chitchatter without it.
 
+### Browser support
+
+Chitchatter needs a recent browser: Chrome or Edge 119+, Firefox 121+, or Safari 17.4+. On iPhone and iPad, every browser uses Safari's engine, so iOS or iPadOS 17.4 or later is required. Chitchatter does not work in older browsers.
+
 ## Features
 
 - Multiple peers per room (limited only by the number of peer connections your browser supports).

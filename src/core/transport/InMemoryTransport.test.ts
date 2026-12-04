@@ -15,7 +15,7 @@ const makeAction = (transport: InMemoryTransport) =>
   transport.makeAction<Greeting>(PeerAction.MESSAGE, ActionNamespace.GROUP)
 
 describe('InMemoryTransport', () => {
-  it('reports as its selfId the peer id its frames arrive from', async () => {
+  it('reports as its self id the peer id its frames arrive from', async () => {
     const network = createInMemoryNetwork()
     const alice = new InMemoryTransport(network, 'alice')
     const bob = new InMemoryTransport(network, 'bob')
@@ -28,7 +28,7 @@ describe('InMemoryTransport', () => {
     await send({ text: 'hello' })
 
     expect(onBob).toHaveBeenCalledWith(expect.anything(), {
-      peerId: alice.selfId,
+      peerId: await alice.getSelfId(),
     })
   })
 

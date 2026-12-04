@@ -1268,7 +1268,7 @@ export class ChatRoom extends EventTarget {
         statement: {
           roomId: this.roomId,
           userId: this.userId,
-          proverPeerId: this.transport.selfId,
+          proverPeerId: await this.transport.getSelfId(),
           challenge,
         },
       })
