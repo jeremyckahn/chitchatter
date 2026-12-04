@@ -208,6 +208,22 @@ The Vitest `core` project is the authoritative proof: it runs several
 demonstration rather than a test, and its header documents exactly how far it
 currently gets.
 
+### Testing `ChatRoom`
+
+`ChatRoom`'s tests are split by feature area into `chat/ChatRoom.<area>.test.ts`
+(`messaging`, `identity`, `authorVerification`, `transcript`, `inlineMedia`,
+`untrustedInput`, `fileOffers`, `directMessages`, `leave`). Keep it that way:
+
+- Add a test to the file for its area. When a feature fits none of them, start
+  a new `ChatRoom.<area>.test.ts` rather than a catch-all file.
+- Shared setup — client and raw-peer factories, magnet helpers, `waitFor`,
+  `joinAll` and the like — lives in `chat/ChatRoom.testHarness.ts`. Add a new
+  helper there once a second file needs it, instead of copying it between
+  test files.
+- Every file that uses the harness calls `setUpTestIdentities()` at its top
+  level and wraps its tests in `describe('ChatRoom', …)`, so full test names
+  stay stable.
+
 ## Map
 
 | Area                  | Entry point                   |
