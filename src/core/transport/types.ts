@@ -1,17 +1,18 @@
 import type {
   ActionProgressHandler,
   DataPayload,
+  JsonValue,
   MessageAction,
-  MessageContext,
-} from '@trystero-p2p/torrent'
+  MessageContext as TrysteroMessageContext,
+} from '@trystero-p2p/core'
 
 import { PeerAction } from 'core/models/network'
 
 /**
- * Which feature registered a peer-join/leave handler. Trystero exposes a single
- * `onPeerJoin`/`onPeerLeave` slot per room, so handlers are keyed by type and
- * fanned out — this is what lets chat, audio, video, screen share and file
- * share each hold one handler without clobbering the others.
+ * Which feature registered a peer-join/leave handler. The transport keeps one
+ * handler per type and fans each event out to all of them — this is what lets
+ * chat, audio, video, screen share and file share each hold one handler, and
+ * replace it when they register again, without clobbering the others.
  */
 export enum PeerHookType {
   NEW_PEER = 'NEW_PEER',
@@ -43,8 +44,15 @@ export enum ActionNamespace {
 
 export type ActionSender<T extends DataPayload> = MessageAction<T>['send']
 
+/**
+ * Who a message arrived from. Trystero's own context also carries its user id
+ * and roles, which chitchatter does not use: the identity peers are known by
+ * here is chitchatter's own, proven by `ChatRoom`.
+ */
+export type MessageContext = Pick<TrysteroMessageContext, 'peerId'>
+
 export type ActionReceiver<T extends DataPayload> = (
-  callback: NonNullable<MessageAction<T>['onMessage']>
+  callback: (data: T, context: MessageContext) => unknown
 ) => void
 
 export type ActionProgress = (fn: ActionProgressHandler) => void
@@ -53,8 +61,8 @@ export type ActionProgress = (fn: ActionProgressHandler) => void
  * `[send, connectReceiver, onProgress, disconnectReceiver]`.
  *
  * The receiver is connect/disconnect rather than a plain callback because
- * Trystero allows only one `onMessage` per action for the lifetime of the room,
- * while consumers come and go.
+ * Trystero has one action per name for the lifetime of the room, while
+ * consumers come and go.
  */
 export type PeerRoomAction<T extends DataPayload> = [
   ActionSender<T>,
@@ -68,6 +76,16 @@ export type PeerJoinHandler = (peerId: string) => void
 export type PeerLeaveHandler = (peerId: string) => void
 
 /**
+ * Receives a peer's media stream. `metadata` is whatever the sending peer
+ * attached, unvalidated.
+ */
+export type PeerStreamHandler = (
+  stream: MediaStream,
+  peerId: string,
+  metadata: JsonValue | undefined
+) => void
+
+/**
  * The transport surface the chat core depends on — deliberately narrower than
  * {@link TrysteroTransport}, which also carries the media-stream methods that
  * only the web app uses.
@@ -77,11 +95,12 @@ export type PeerLeaveHandler = (peerId: string) => void
  */
 export interface PeerTransport {
   /**
-   * This client's own peer id: the one other peers see its frames arrive
-   * from. Identity proofs sign it, so that a proof cannot be relayed through
-   * another connection.
+   * Resolves to this client's own peer id: the one other peers see its frames
+   * arrive from. Identity proofs sign it, so that a proof cannot be relayed
+   * through another connection. Asynchronous because Trystero derives it from
+   * a key it generates when the room is joined.
    */
-  readonly selfId: string
+  getSelfId: () => Promise<string>
   makeAction: <T extends DataPayload>(
     peerAction: PeerAction,
     namespace: ActionNamespace
@@ -94,4 +113,4 @@ export interface PeerTransport {
   flush: () => void
 }
 
-export type { DataPayload, MessageContext }
+export type { DataPayload }

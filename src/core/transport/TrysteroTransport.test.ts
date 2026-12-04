@@ -14,56 +14,92 @@ import { ActionNamespace, PeerHookType } from 'core/transport/types'
  * has to be replayed, exactly once per hook type.
  */
 
+type StubMessageHandler = (
+  data: unknown,
+  context: { peerId: string; userId: string; roles: string[] }
+) => void
+
+type StubProgressHandler = (progress: number, context: unknown) => void
+
 interface StubAction {
   send: ReturnType<typeof vi.fn>
-  onMessage: ((data: unknown, context: { peerId: string }) => void) | null
-  onReceiveProgress: unknown
+  messageHandlers: Set<StubMessageHandler>
+  progressHandlers: Set<StubProgressHandler>
+  onMessage: (handler: StubMessageHandler) => () => void
+  onReceiveProgress: (handler: StubProgressHandler) => () => void
 }
 
 const stub = vi.hoisted(() => {
+  type PeerContext = { peerId: string; userId: string }
+
+  /**
+   * Subscribes `handler` to `handlers` and returns the unsubscribe function,
+   * as every Trystero `on*` method does since 0.27.
+   */
+  const subscribe = <T>(handlers: Set<T>, handler: T) => {
+    handlers.add(handler)
+
+    return () => {
+      handlers.delete(handler)
+    }
+  }
+
   const createStubRoom = () => {
-    const peers: Record<string, unknown> = {}
+    const peers: Record<string, { connection: null }> = {}
     const actions = new Map<string, StubAction>()
+    const joinHandlers = new Set<(context: PeerContext) => void>()
+    const leaveHandlers = new Set<(context: PeerContext) => void>()
 
     const room = {
-      onPeerJoin: null as ((peerId: string) => void) | null,
-      onPeerLeave: null as ((peerId: string) => void) | null,
-      onPeerStream: null as ((...args: unknown[]) => void) | null,
+      onPeerJoin: (handler: (context: PeerContext) => void) =>
+        subscribe(joinHandlers, handler),
+      onPeerLeave: (handler: (context: PeerContext) => void) =>
+        subscribe(leaveHandlers, handler),
+      onPeerStream: () => () => {},
+      getSelf: async () => ({ peerId: 'self-peer-id' }),
       getPeers: () => peers,
-      // Trystero allows one action per name per room, so a second call for the
-      // same name is a bug in the caller rather than something to tolerate.
+      // Trystero has one action per name per room, and this transport asks for
+      // each name only once, so a second call for a name is a bug.
       makeAction: (name: string) => {
         if (actions.has(name)) {
           throw new Error(`Action ${name} was already made`)
         }
 
+        const messageHandlers = new Set<StubMessageHandler>()
+        const progressHandlers = new Set<StubProgressHandler>()
+
         const action: StubAction = {
-          send: vi.fn(async () => []),
-          onMessage: null,
-          onReceiveProgress: null,
+          send: vi.fn(async () => {}),
+          messageHandlers,
+          progressHandlers,
+          onMessage: handler => subscribe(messageHandlers, handler),
+          onReceiveProgress: handler => subscribe(progressHandlers, handler),
         }
 
         actions.set(name, action)
 
         return action
       },
-      leave: vi.fn(),
-      addStream: vi.fn(() => [Promise.resolve()]),
+      leave: vi.fn(async () => {}),
+      addStream: vi.fn(async () => {}),
       removeStream: vi.fn(),
     }
 
     return {
       room,
+      actions,
       connectPeer: (peerId: string) => {
-        peers[peerId] = {}
-        room.onPeerJoin?.(peerId)
+        peers[peerId] = { connection: null }
+        for (const handler of joinHandlers) handler({ peerId, userId: 'user' })
       },
       disconnectPeer: (peerId: string) => {
         delete peers[peerId]
-        room.onPeerLeave?.(peerId)
+        for (const handler of leaveHandlers) handler({ peerId, userId: 'user' })
       },
       receive: (name: string, data: unknown, peerId: string) => {
-        actions.get(name)?.onMessage?.(data, { peerId })
+        for (const handler of actions.get(name)?.messageHandlers ?? []) {
+          handler(data, { peerId, userId: 'user', roles: [] })
+        }
       },
     }
   }
@@ -81,9 +117,7 @@ const stub = vi.hoisted(() => {
 
 vi.mock('@trystero-p2p/torrent', () => ({
   joinRoom: stub.joinRoom,
-  selfId: 'self-peer-id',
 }))
-vi.mock('trystero', () => ({ joinRoom: vi.fn() }))
 
 const createTransport = () => {
   stub.state.current = stub.createStubRoom()
@@ -106,10 +140,41 @@ const makeAction = (transport: TrysteroTransport) =>
 const actionName = `${ActionNamespace.DIRECT_MESSAGE}.${PeerAction.MESSAGE}`
 
 describe('TrysteroTransport', () => {
-  it("reports Trystero's id for this client as its selfId", () => {
+  it("reports Trystero's id for this client as its self id", async () => {
     const { transport } = createTransport()
 
-    expect(transport.selfId).toBe('self-peer-id')
+    await expect(transport.getSelfId()).resolves.toBe('self-peer-id')
+  })
+
+  it("joins with an ephemeral Trystero identity, whatever the caller's config", () => {
+    createTransport()
+
+    // A persisted identity would show every peer, in every room, the same id
+    // for this browser.
+    expect(stub.joinRoom).toHaveBeenLastCalledWith(
+      expect.objectContaining({ appId: 'test', identity: 'none' }),
+      'test-room'
+    )
+  })
+
+  it('tells a leave handler which peer left', () => {
+    const { transport, trysteroRoom } = createTransport()
+    const onLeave = vi.fn()
+
+    transport.onPeerLeave(PeerHookType.NEW_PEER, onLeave)
+    trysteroRoom.connectPeer('bob')
+    trysteroRoom.disconnectPeer('bob')
+
+    expect(onLeave).toHaveBeenCalledWith('bob')
+  })
+
+  it('lists the ids of the connected peers', () => {
+    const { transport, trysteroRoom } = createTransport()
+
+    trysteroRoom.connectPeer('bob')
+    trysteroRoom.connectPeer('carol')
+
+    expect(transport.getPeers()).toEqual(['bob', 'carol'])
   })
 
   it('announces a peer that connected before the handler was registered', () => {
@@ -215,5 +280,74 @@ describe('TrysteroTransport', () => {
 
     expect(onFirst).not.toHaveBeenCalled()
     expect(onSecond).toHaveBeenCalledTimes(1)
+  })
+
+  it('hands a receiver only the peer id from the message context', () => {
+    const { transport, trysteroRoom } = createTransport()
+    const [, connect] = makeAction(transport)
+    const onMessage = vi.fn()
+
+    connect(onMessage)
+    trysteroRoom.receive(actionName, { text: 'hello' }, 'bob')
+
+    expect(onMessage).toHaveBeenCalledWith({ text: 'hello' }, { peerId: 'bob' })
+  })
+
+  it('drops a targeted send to a peer that is no longer connected', async () => {
+    const { transport, trysteroRoom } = createTransport()
+    const [send] = makeAction(transport)
+    const action = trysteroRoom.actions.get(actionName)
+
+    action?.send.mockRejectedValueOnce(
+      Object.assign(new Error('no active peer'), { kind: 'disconnected' })
+    )
+
+    await expect(
+      send({ text: 'hello' }, { target: 'bob' })
+    ).resolves.toBeUndefined()
+  })
+
+  it('rejects a targeted send that fails for any other reason', async () => {
+    const { transport, trysteroRoom } = createTransport()
+    const [send] = makeAction(transport)
+    const action = trysteroRoom.actions.get(actionName)
+    const error = Object.assign(new Error('timed out'), { kind: 'timeout' })
+
+    action?.send.mockRejectedValueOnce(error)
+
+    await expect(send({ text: 'hello' }, { target: 'bob' })).rejects.toBe(error)
+  })
+
+  it('rejects a broadcast that fails, even as disconnected', async () => {
+    const { transport, trysteroRoom } = createTransport()
+    const [send] = makeAction(transport)
+    const action = trysteroRoom.actions.get(actionName)
+    const error = Object.assign(new Error('gone'), { kind: 'disconnected' })
+
+    action?.send.mockRejectedValueOnce(error)
+
+    await expect(send({ text: 'hello' })).rejects.toBe(error)
+  })
+
+  it('keeps only the most recently set progress handler', () => {
+    const { transport, trysteroRoom } = createTransport()
+    const [, , onProgress] = makeAction(transport)
+    const first = vi.fn()
+    const second = vi.fn()
+
+    onProgress(first)
+    onProgress(second)
+
+    const handlers = trysteroRoom.actions.get(actionName)?.progressHandlers
+
+    expect(handlers && [...handlers]).toEqual([second])
+  })
+
+  it('leaves the Trystero room when it leaves', () => {
+    const { transport, trysteroRoom } = createTransport()
+
+    transport.leaveRoom()
+
+    expect(trysteroRoom.room.leave).toHaveBeenCalledTimes(1)
   })
 })

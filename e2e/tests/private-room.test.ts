@@ -66,6 +66,45 @@ const joinWithPassword = async (
   await expect(getMessageInput(page)).toBeVisible({ timeout: 15_000 })
 }
 
+/**
+ * Moves `page` to `path` the way the app's own links do, without reloading
+ * it, so whatever WebRTC connections the tab holds stay open.
+ */
+const navigateInApp = async (page: Page, path: string): Promise<void> => {
+  await page.evaluate(target => {
+    window.history.pushState({}, '', target)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }, path)
+}
+
+/**
+ * Takes `page`, still in the room it is in, to private room `roomId` without
+ * reloading, and enters `roomPassword` there.
+ */
+const followIntoPrivateRoom = async (
+  page: Page,
+  roomId: string,
+  roomPassword: string
+): Promise<void> => {
+  await navigateInApp(page, roomLink(roomId))
+  await page.getByRole('textbox', { name: 'Password' }).fill(roomPassword)
+  await page.getByRole('button', { name: 'Submit' }).click()
+  await expect(getMessageInput(page)).toBeVisible({ timeout: 15_000 })
+}
+
+/** Puts `pages` in one public room and waits for them to connect. */
+const meetInPublicRoom = async (pages: [Page, Page]): Promise<void> => {
+  const [first, second] = pages
+  const lobbyId = `e2e-lobby-${randomUUID()}`
+
+  for (const page of pages) {
+    await page.goto(`/public/${lobbyId}`)
+    await expect(getMessageInput(page)).toBeVisible({ timeout: 15_000 })
+  }
+
+  await expectConnected(first, second)
+}
+
 const openPeerList = async (page: Page): Promise<void> => {
   const closeButton = page.getByRole('button', { name: 'Close peer list' })
 
@@ -134,6 +173,72 @@ test.describe('Private rooms', () => {
 
     await expect(alice.getByText(privateRoomEmptyHint)).toBeVisible()
     await expect(mallory.getByText(privateRoomEmptyHint)).toBeVisible()
+  })
+
+  // Trystero 0.23 to 0.26 kept the connection between two peers open for
+  // about two minutes after they left a room, and joined it to the next room
+  // they had in common without that room's password-encrypted signalling.
+  // These two tests take that path: two peers connected in a public room move
+  // to a private room without reloading. A client modified to skip Trystero's
+  // own password check was needed to get through on 0.26, so the first test
+  // shows the room stays closed to a wrong password on this path, and the
+  // second that the path still connects peers who know it.
+  test('a peer from a room just left cannot follow into a private room without its password', async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000)
+    const roomId = `e2e-${randomUUID()}`
+    const alice = await newPeer(browser, contexts)
+    const mallory = await newPeer(browser, contexts)
+
+    await meetInPublicRoom([alice, mallory])
+
+    await followIntoPrivateRoom(alice, roomId, password)
+    await followIntoPrivateRoom(mallory, roomId, 'not the password')
+
+    await openPeerList(alice)
+    await openPeerList(mallory)
+
+    const fromMallory = `from mallory ${randomUUID()}`
+    const fromAlice = `from alice ${randomUUID()}`
+
+    // Keeps talking across the whole window, so that a connection made at any
+    // point in it would carry a message through.
+    for (let i = 0; i < 5; i++) {
+      for (const [page, text] of [
+        [mallory, fromMallory],
+        [alice, fromAlice],
+      ] as const) {
+        const input = getMessageInput(page)
+
+        await input.fill(`${text} #${i}`)
+        await input.press('Enter')
+      }
+
+      await alice.waitForTimeout(2_000)
+    }
+
+    await expect(alice.getByText(fromMallory)).toHaveCount(0)
+    await expect(mallory.getByText(fromAlice)).toHaveCount(0)
+    await expect(alice.getByText(privateRoomEmptyHint)).toBeVisible()
+    await expect(mallory.getByText(privateRoomEmptyHint)).toBeVisible()
+  })
+
+  test('a peer from a room just left follows into a private room with its password', async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000)
+    const roomId = `e2e-${randomUUID()}`
+    const alice = await newPeer(browser, contexts)
+    const bob = await newPeer(browser, contexts)
+
+    await meetInPublicRoom([alice, bob])
+
+    await followIntoPrivateRoom(alice, roomId, password)
+    await followIntoPrivateRoom(bob, roomId, password)
+
+    await expectConnected(alice, bob)
+    await expectConnected(bob, alice)
   })
 
   test('a link copied by an older client joins peers who typed the password', async ({
