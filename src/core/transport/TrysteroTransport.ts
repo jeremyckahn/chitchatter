@@ -82,16 +82,37 @@ export class TrysteroTransport implements PeerTransport {
 
   private isProcessingPendingStreams = false
 
-  private processPendingStreams = async () => {
+  /**
+   * Runs the queued stream operations in order. One that fails does not stop
+   * the ones after it or leave the queue marked busy, which would keep every
+   * later stream from ever being added. Failures are rethrown together once
+   * the queue is empty. Nothing awaits the queue, so they surface as an
+   * unhandled rejection, as a failed stream did before.
+   */
+  private processPendingStreams = async (): Promise<void> => {
     if (this.isProcessingPendingStreams) return
 
     this.isProcessingPendingStreams = true
 
-    while (this.streamQueue.length > 0) {
-      await this.streamQueue.shift()?.()
+    const failures: unknown[] = []
+
+    try {
+      while (this.streamQueue.length > 0) {
+        const task = this.streamQueue.shift()
+
+        try {
+          await task?.()
+        } catch (error) {
+          failures.push(error)
+        }
+      }
+    } finally {
+      this.isProcessingPendingStreams = false
     }
 
-    this.isProcessingPendingStreams = false
+    if (failures.length > 0) {
+      throw new AggregateError(failures, 'Failed to add a media stream')
+    }
   }
 
   private actions: Partial<Record<string, SharedAction>> = {}
@@ -138,7 +159,7 @@ export class TrysteroTransport implements PeerTransport {
    * joined, so it is only known once that key exists. It is the same for every
    * room this tab joins under one app id.
    */
-  getSelfId = async () => {
+  getSelfId = async (): Promise<string> => {
     const { peerId } = await this.room.getSelf()
 
     return peerId
@@ -153,8 +174,9 @@ export class TrysteroTransport implements PeerTransport {
   leaveRoom = () => {
     // `leave()` releases the room synchronously — a new `joinRoom` for it
     // succeeds straight away — and only its goodbye to peers is awaited.
-    // Nothing here depends on that goodbye arriving.
-    void this.room.leave()
+    // Nothing here depends on that goodbye arriving, so a failure to deliver
+    // it is ignored rather than left as an unhandled rejection.
+    this.room.leave().catch(() => {})
     this.flush()
   }
 
@@ -336,19 +358,38 @@ export class TrysteroTransport implements PeerTransport {
     return shared
   }
 
-  addStream = (stream: MediaStream, options?: AddMediaOptions) => {
+  addStream = (stream: MediaStream, options?: AddMediaOptions): void => {
     // New streams need to be added as a delayed queue to prevent race
     // conditions on the receiver's end where streams and their metadata get
     // mixed up.
     this.streamQueue.push(
-      () => this.room.addStream(stream, options),
+      () => this.addStreamToConnectedPeers(stream, options),
       () => sleep(streamQueueAddDelay)
     )
 
-    this.processPendingStreams()
+    void this.processPendingStreams()
   }
 
-  removeStream = (stream: MediaStream, options?: RemoveMediaOptions) => {
+  /**
+   * Adds `stream` for the peers still connected. Trystero rejects when a peer
+   * leaves while its stream is being set up, which is ordinary — the peers
+   * that stayed still get the stream — so that rejection is dropped, as it is
+   * for a send to a peer that has left.
+   */
+  private addStreamToConnectedPeers = async (
+    stream: MediaStream,
+    options?: AddMediaOptions
+  ): Promise<void> => {
+    try {
+      await this.room.addStream(stream, options)
+    } catch (error) {
+      if (isDisconnectedTargetError(error)) return
+
+      throw error
+    }
+  }
+
+  removeStream = (stream: MediaStream, options?: RemoveMediaOptions): void => {
     this.room.removeStream(stream, options)
   }
 }

@@ -4,6 +4,7 @@ import type {
   JsonValue,
   MessageAction,
   MessageContext as TrysteroMessageContext,
+  SendOptions as TrysteroSendOptions,
 } from '@trystero-p2p/core'
 
 import { PeerAction } from 'core/models/network'
@@ -42,7 +43,19 @@ export enum ActionNamespace {
   DIRECT_MESSAGE = 'dm',
 }
 
-export type ActionSender<T extends DataPayload> = MessageAction<T>['send']
+/**
+ * How a send is addressed: to every connected peer, or to one. Trystero also
+ * takes a list of peers, but rejects the whole send if any of them has left,
+ * so a send to a list could fail to reach the peers still connected.
+ */
+export type SendOptions = Omit<TrysteroSendOptions, 'target'> & {
+  target?: string
+}
+
+export type ActionSender<T extends DataPayload> = (
+  data: T,
+  options?: SendOptions
+) => ReturnType<MessageAction<T>['send']>
 
 /**
  * Who a message arrived from. Trystero's own context also carries its user id

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PeerAction } from 'core/models/network'
 import { TrysteroTransport } from 'core/transport/TrysteroTransport'
@@ -318,6 +318,16 @@ describe('TrysteroTransport', () => {
     await expect(send({ text: 'hello' }, { target: 'bob' })).rejects.toBe(error)
   })
 
+  it('sends to one peer or to all of them, never to a list', async () => {
+    const { transport } = createTransport()
+    const [send] = makeAction(transport)
+
+    // Trystero rejects a send to a list outright if any peer in it has left,
+    // so the peers still connected would miss it.
+    // @ts-expect-error A send cannot be addressed to a list of peers.
+    await send({ text: 'hello' }, { target: ['bob', 'carol'] })
+  })
+
   it('rejects a broadcast that fails, even as disconnected', async () => {
     const { transport, trysteroRoom } = createTransport()
     const [send] = makeAction(transport)
@@ -349,5 +359,65 @@ describe('TrysteroTransport', () => {
     transport.leaveRoom()
 
     expect(trysteroRoom.room.leave).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not leave a failed goodbye unhandled when it leaves', async () => {
+    const { transport, trysteroRoom } = createTransport()
+
+    trysteroRoom.room.leave.mockRejectedValueOnce(new Error('relay closed'))
+    transport.leaveRoom()
+
+    // An unhandled rejection here would fail the run.
+    await vi.waitFor(() => {
+      expect(trysteroRoom.room.leave).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('adding streams', () => {
+    // Neither test environment has `MediaStream`. The stub room only records
+    // what it is given, so any object stands in for one.
+    const camera = { id: 'camera' } as MediaStream
+    const microphone = { id: 'microphone' } as MediaStream
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('adds the next stream after a peer leaves while one is being added', async () => {
+      vi.useFakeTimers()
+      const { transport, trysteroRoom } = createTransport()
+
+      trysteroRoom.room.addStream.mockRejectedValueOnce(
+        Object.assign(new Error('no active peer'), { kind: 'disconnected' })
+      )
+
+      transport.addStream(camera)
+      transport.addStream(microphone)
+      await vi.runAllTimersAsync()
+
+      expect(trysteroRoom.room.addStream.mock.calls).toEqual([
+        [camera, undefined],
+        [microphone, undefined],
+      ])
+    })
+
+    it('adds a stream queued after the queue has emptied', async () => {
+      vi.useFakeTimers()
+      const { transport, trysteroRoom } = createTransport()
+
+      trysteroRoom.room.addStream.mockRejectedValueOnce(
+        Object.assign(new Error('no active peer'), { kind: 'disconnected' })
+      )
+
+      transport.addStream(camera)
+      await vi.runAllTimersAsync()
+      transport.addStream(microphone)
+      await vi.runAllTimersAsync()
+
+      expect(trysteroRoom.room.addStream).toHaveBeenLastCalledWith(
+        microphone,
+        undefined
+      )
+    })
   })
 })

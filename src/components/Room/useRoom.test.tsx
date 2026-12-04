@@ -20,7 +20,7 @@ vi.mock('../../lib/Audio')
 
 const { trysteroLeave, hangingRescindAll, serviceRtcConfigs } = vi.hoisted(
   () => ({
-    trysteroLeave: vi.fn(),
+    trysteroLeave: vi.fn(async () => {}),
     hangingRescindAll: { current: false },
     // The RTC configuration each service was built with, keyed by the service
     serviceRtcConfigs: new WeakMap<object, RTCConfiguration>(),
