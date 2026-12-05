@@ -455,8 +455,9 @@ export class ChatRoom extends EventTarget {
     this.senders = null
 
     // Our file offers are only reachable while we are in the room, so leaving
-    // ends the seeding. A direct-message room shares the group room's file
-    // transfer, so only the group room may do this.
+    // ends the seeding. Only the group room offers files, so only it has
+    // offers to rescind; whatever a host built for a direct-message room is
+    // released by the disposer it registered with `ChatRoomRegistry`.
     if (!this.isDirectMessageRoom) {
       try {
         await this.adapters.fileTransfer.rescindAll()

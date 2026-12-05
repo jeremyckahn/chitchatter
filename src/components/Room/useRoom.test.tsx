@@ -4,8 +4,14 @@ import { MutableRefObject, PropsWithChildren, useContext, useMemo } from 'react'
 
 import { SettingsContext } from 'contexts/SettingsContext'
 import { ShellContext } from 'contexts/ShellContext'
+import { createPlatformAdapters } from 'core/adapters/noop'
+import { ChatRoom } from 'core/chat/ChatRoom'
 import { ChatRoomRegistry } from 'core/chat/ChatRoomRegistry'
 import { encryption } from 'core/crypto/Encryption'
+import {
+  createInMemoryNetwork,
+  InMemoryTransport,
+} from 'core/transport/InMemoryTransport'
 import { TrysteroTransport } from 'core/transport/TrysteroTransport'
 import { itemAt } from 'test-utils/itemAt'
 import { mockEncryptionService } from 'test-utils/mocks/mockEncryptionService'
@@ -81,7 +87,7 @@ const createWrapper = () => {
     current: null,
   }
   const chatRoomRegistry = new ChatRoomRegistry()
-  const handles = { transportRef }
+  const handles = { transportRef, chatRoomRegistry }
 
   const Wrapper = ({ children }: PropsWithChildren) => {
     const shellDefaults = useContext(ShellContext)
@@ -273,6 +279,40 @@ describe('useRoom', () => {
 
     await waitFor(() => expect(directService.destroy).toHaveBeenCalledTimes(1))
     expect(itemAt(fileTransferServices, 0).destroy).toHaveBeenCalledTimes(1)
+  })
+
+  test('reuses one client for a direct-message room registered without one', () => {
+    // A conversation built outside this hook, then handed to the registry with
+    // no file transfer of its own.
+    const chatRoom = new ChatRoom({
+      roomId: 'room-123',
+      userId: 'self',
+      customUsername: '',
+      publicKey: encryption.cryptoKeyStub,
+      privateKey: encryption.cryptoKeyStub,
+      transport: new InMemoryTransport(createInMemoryNetwork(), 'self-peer-id'),
+      encryptionService: mockEncryptionService,
+      adapters: createPlatformAdapters({ uuid: () => 'id-1' }),
+      targetPeerId: 'peer-1',
+    })
+    const wrapper = createWrapper()
+
+    wrapper.handles.chatRoomRegistry.setDirect('peer-1', chatRoom)
+
+    const servicesBefore = fileTransferServices.length
+    const firstDialog = renderRoom({ wrapper, targetPeerId: 'peer-1' })
+    const fallbackService =
+      firstDialog.result.current.roomContextValue.fileTransferService
+
+    firstDialog.unmount()
+
+    const secondDialog = renderRoom({ wrapper, targetPeerId: 'peer-1' })
+
+    expect(secondDialog.result.current.chatRoom).toBe(chatRoom)
+    expect(fileTransferServices).toHaveLength(servicesBefore + 1)
+    expect(
+      secondDialog.result.current.roomContextValue.fileTransferService
+    ).toBe(fallbackService)
   })
 
   test('does not publish a password from a direct-message room', () => {

@@ -100,15 +100,24 @@ export const useRoom = (
         : null
 
     if (existing) {
+      let existingFileTransferService = directMessageFileTransfers.get(existing)
+
+      if (!existingFileTransferService) {
+        // Unreachable from the app, which registers every direct-message room
+        // through this hook; only a room registered elsewhere lacks one. Built
+        // so the dialog can still download, and remembered so that later
+        // remounts reuse it rather than each leaving another client running.
+        // Nothing owns it, so nothing destroys it.
+        existingFileTransferService = new FileTransferService(
+          roomConfig.rtcConfig ?? {}
+        )
+
+        directMessageFileTransfers.set(existing, existingFileTransferService)
+      }
+
       return {
         chatRoom: existing,
-        fileTransferService:
-          directMessageFileTransfers.get(existing) ??
-          // Unreachable from the app, which registers every direct-message
-          // room through this hook; only a room registered elsewhere lacks
-          // one. Built so the dialog can still download, it has no owner to
-          // destroy it.
-          new FileTransferService(roomConfig.rtcConfig ?? {}),
+        fileTransferService: existingFileTransferService,
       }
     }
 

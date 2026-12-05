@@ -2,17 +2,6 @@ import { ChatRoom } from 'core/chat/ChatRoom'
 import { ChatRoomEvent } from 'core/chat/events'
 
 /**
- * Holds the chat rooms a host currently has open: one group room, plus a
- * direct-message room per peer.
- *
- * Its reason to exist is lifetime. A direct-message conversation outlives the
- * UI that shows it — closing and reopening a DM should not lose the transcript
- * — so the rooms cannot be owned by whatever renders them.
- *
- * It also relays peer arrivals and departures to the conversations that cannot
- * hear them themselves; see {@link setGroup}.
- */
-/**
  * Releases what a host built for a direct-message room alongside it, once the
  * room has left. Platform-neutral on purpose: the registry only sequences it.
  */
@@ -23,6 +12,17 @@ interface DirectRoomEntry {
   dispose: DirectRoomDisposer | null
 }
 
+/**
+ * Holds the chat rooms a host currently has open: one group room, plus a
+ * direct-message room per peer.
+ *
+ * Its reason to exist is lifetime. A direct-message conversation outlives the
+ * UI that shows it — closing and reopening a DM should not lose the transcript
+ * — so the rooms cannot be owned by whatever renders them.
+ *
+ * It also relays peer arrivals and departures to the conversations that cannot
+ * hear them themselves; see {@link setGroup}.
+ */
 export class ChatRoomRegistry {
   private group: ChatRoom | null = null
 
