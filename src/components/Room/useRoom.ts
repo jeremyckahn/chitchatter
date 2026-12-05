@@ -7,6 +7,7 @@ import { FileHandle } from 'core/chat/fileOffers'
 import { encryption } from 'core/crypto/Encryption'
 import { RoomConfig, TrysteroTransport } from 'core/transport/TrysteroTransport'
 import { RoomContextProps } from 'contexts/RoomContext'
+import { RoomFileTransferContext } from 'contexts/RoomFileTransferContext'
 import { SettingsContext } from 'contexts/SettingsContext'
 import { ShellContext } from 'contexts/ShellContext'
 import {
@@ -18,13 +19,6 @@ import { time } from 'core/lib/Time'
 import { FileTransferService } from 'services/FileTransfer'
 
 import { useChatRoomNotifications } from './useChatRoomNotifications'
-
-/**
- * The file transfer each direct-message room was built with, so that a dialog
- * remounting onto a conversation from the registry reuses it. Weak so that a
- * conversation the registry has forgotten takes its entry with it.
- */
-const directMessageFileTransfers = new WeakMap<ChatRoom, FileTransferService>()
 
 interface UseRoomConfig {
   roomId: string
@@ -60,7 +54,7 @@ export const useRoom = (
     setPassword,
     customUsername,
     transportRef,
-    registerChatRoom,
+    registerGroupRoom,
     chatRoomRegistry,
   } = useContext(ShellContext)
 
@@ -68,6 +62,38 @@ export const useRoom = (
   const { privateKey, selectedSound } = settingsContext.getUserSettings()
 
   const isDirectMessageRoom = typeof targetPeerId === 'string'
+
+  // What `Shell` provides around the peer list, which is where a
+  // direct-message room is rendered: the group room's service. Read
+  // unconditionally, as hooks must be, but only a DM room uses it.
+  const groupFileTransferService = useContext(RoomFileTransferContext)
+
+  // The core captures this instance for the lifetime of its `ChatRoom`, so it
+  // is fixed once, like the `ChatRoom` below, and the instance components
+  // download through (see `RoomFileTransferContext`) can never drift from the
+  // one the room holds.
+  //
+  // The group room builds the session's one service. A direct-message room
+  // adopts it, as it does the transport, rather than building a second
+  // WebTorrent client: one of its own would be rescinded by nothing, since
+  // only the group room's `leave()` calls `rescindAll`. Sharing is safe because
+  // a DM room's eviction never stops a torrent it did not send itself (see
+  // `ChatRoom.mayStopSeedingOnEviction`), and it keeps a DM `ChatRoom` reused
+  // from the registry on a remount bound to the same service this hook
+  // returns, as both are the group room's.
+  const [fileTransferService] = useState(() => {
+    if (!isDirectMessageRoom) {
+      return new FileTransferService(roomConfig.rtcConfig ?? {})
+    }
+
+    if (!groupFileTransferService) {
+      throw new Error(
+        "A direct-message room was rendered outside the group room's RoomFileTransferContext. Render it inside the provider holding the group room's FileTransferService."
+      )
+    }
+
+    return groupFileTransferService
+  })
 
   // A direct-message room rides the group room's existing transport under a
   // separate action namespace, rather than joining the room a second time.
@@ -82,48 +108,16 @@ export const useRoom = (
 
   transportRef.current = transport
 
-  // One file transfer service per room, and only one: the core captures it
-  // for the lifetime of its `ChatRoom`, so a second one would offer files the
-  // room cannot rescind and seed torrents nothing ever stops. Each owns a
-  // WebTorrent client, so each is destroyed once its room has left — the group
-  // room's by the unmount cleanup below, a direct-message room's by the
-  // registry when the group room clears it.
-  const [{ chatRoom, fileTransferService }] = useState(() => {
+  const [chatRoom] = useState(() => {
     // A direct-message conversation outlives the dialog that shows it, so it is
     // taken from the registry when one already exists. This is what keeps a DM
-    // transcript intact across closing and reopening the dialog — and its file
-    // transfer is taken with it, rather than a fresh WebTorrent client being
-    // started for every remount and never stopped.
+    // transcript intact across closing and reopening the dialog.
     const existing =
       isDirectMessageRoom && targetPeerId
         ? chatRoomRegistry.getDirect(targetPeerId)
         : null
 
-    if (existing) {
-      let existingFileTransferService = directMessageFileTransfers.get(existing)
-
-      if (!existingFileTransferService) {
-        // Unreachable from the app, which registers every direct-message room
-        // through this hook; only a room registered elsewhere lacks one. Built
-        // so the dialog can still download, and remembered so that later
-        // remounts reuse it rather than each leaving another client running.
-        // Nothing owns it, so nothing destroys it.
-        existingFileTransferService = new FileTransferService(
-          roomConfig.rtcConfig ?? {}
-        )
-
-        directMessageFileTransfers.set(existing, existingFileTransferService)
-      }
-
-      return {
-        chatRoom: existing,
-        fileTransferService: existingFileTransferService,
-      }
-    }
-
-    const createdFileTransferService = new FileTransferService(
-      roomConfig.rtcConfig ?? {}
-    )
+    if (existing) return existing
 
     const created = new ChatRoom({
       roomId,
@@ -137,26 +131,17 @@ export const useRoom = (
       encryptionService,
       adapters: createWebAdapters({
         selectedSound,
-        fileTransferService: createdFileTransferService,
+        fileTransferService,
         getUuid,
         timeService,
       }),
     })
 
     if (isDirectMessageRoom && targetPeerId) {
-      directMessageFileTransfers.set(created, createdFileTransferService)
-
-      // The registry runs this once the conversation's own `leave()` settles,
-      // which is when nothing it started can still need the client.
-      chatRoomRegistry.setDirect(targetPeerId, created, () =>
-        createdFileTransferService.destroy()
-      )
+      chatRoomRegistry.setDirect(targetPeerId, created)
     }
 
-    return {
-      chatRoom: created,
-      fileTransferService: createdFileTransferService,
-    }
+    return created
   })
 
   const messageLog = useChatRoomMessageLog(chatRoom)
@@ -214,10 +199,12 @@ export const useRoom = (
     // the registry cleanup below takes care of.
     if (isDirectMessageRoom) return
 
-    registerChatRoom(chatRoom)
+    // Registered together, so the peer list in the shell downloads this room's
+    // offers through the client this room seeds and rescinds through.
+    registerGroupRoom({ chatRoom, fileTransferService })
 
     return () => {
-      registerChatRoom(null)
+      registerGroupRoom(null)
 
       // Cleared synchronously. React can run the next room's `useState`
       // initialiser — which adopts `transportRef.current` whenever it is set —
@@ -233,14 +220,23 @@ export const useRoom = (
       // after the user navigated away, and joined for good if it never
       // settles.
       //
-      // The WebTorrent client is destroyed only once the leave has settled,
-      // either way: `leave()` is what rescinds our offers through it, and a
-      // client destroyed underneath that would fail the rescind. A leave that
-      // never settles therefore keeps the client, but not the room, alive.
-      const leaving = Promise.all([
+      // The WebTorrent client is destroyed only once every room using it has
+      // left, the direct-message rooms included, since they share it: `leave()`
+      // is what rescinds our offers through it, and a client destroyed
+      // underneath that would fail the rescind. Settled rather than resolved,
+      // so one leave rejecting cannot destroy it under another still running.
+      // A leave that never settles therefore keeps the client, but not the
+      // room, alive.
+      const leaving = Promise.allSettled([
         chatRoomRegistry.clearDirect(),
-        chatRoom.leave().finally(() => fileTransferService.destroy()),
-      ])
+        chatRoom.leave(),
+      ]).then(async results => {
+        for (const result of results) {
+          if (result.status === 'rejected') consoleLogger.error(result.reason)
+        }
+
+        await fileTransferService.destroy()
+      })
 
       transport.leaveRoom()
 
@@ -251,7 +247,7 @@ export const useRoom = (
     chatRoomRegistry,
     fileTransferService,
     isDirectMessageRoom,
-    registerChatRoom,
+    registerGroupRoom,
     transport,
     transportRef,
   ])
@@ -307,7 +303,6 @@ export const useRoom = (
       setSelfScreenStream,
       peerScreenStreams,
       setPeerScreenStreams,
-      fileTransferService,
     }),
     [
       chatRoom,
@@ -318,7 +313,6 @@ export const useRoom = (
       peerVideoStreams,
       selfScreenStream,
       peerScreenStreams,
-      fileTransferService,
     ]
   )
 
@@ -335,6 +329,7 @@ export const useRoom = (
 
   return {
     chatRoom,
+    fileTransferService,
     isDirectMessageRoom,
     isPrivate: chatRoom.isPrivate,
     handleInlineMediaUpload,

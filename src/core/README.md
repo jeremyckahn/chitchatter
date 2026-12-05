@@ -70,6 +70,12 @@ different action namespace (`ActionNamespace.GROUP = 'g'` vs
 `DIRECT_MESSAGE = 'dm'` in `transport/types.ts`). One underlying WebRTC room
 therefore carries group chat plus every DM.
 
+It shares the group room's `FileTransferService` the same way, taken from the
+`RoomFileTransferContext` that `Shell` provides around the peer list, so one
+WebTorrent client seeds for every room and the group room's `rescindAll` on
+leave ends all of it. That is safe only because no room's eviction stops a
+torrent another room stands behind: see `ChatRoom.stopSeedingEvictedMedia`.
+
 The consequence is the single sharpest edge in this design: **every room on a
 transport shares that transport's actions, and every direct-message room shares
 the `dm` namespace with every other one.** A DM room's receivers are called for
@@ -88,7 +94,7 @@ peer already has a live DM `ChatRoom` attached to those shared actions.
 room plus a DM room per peer. Rooms are registered there rather than owned by
 the components that render them, because a DM conversation has to survive the
 dialog closing and reopening with its transcript intact. Only the group room is
-published to the shell (`registerChatRoom`); when it unmounts it clears the
+published to the shell (`registerGroupRoom`, together with its `FileTransferService`); when it unmounts it clears the
 registry's DM rooms, leaves, and drops the transport.
 
 The registry also forwards the group room's `PEER_JOIN` and `PEER_LEAVE` to the
@@ -169,10 +175,25 @@ Two limits on what that gives you:
   see, the key only crosses the room's peer connections, so never log it, put it
   in a notification or send it anywhere else. A payload without a well-formed
   key (`isFileKey`) is dropped: it could never be decrypted.
+- **A room password must stay slow to test.** The private room secret encrypts
+  the signalling offers that public trackers relay to anybody who announces the
+  room's swarm, so those offers are an offline password oracle for anyone who
+  knows the room name. `EncryptionService.encodePassword` therefore stretches
+  the password with PBKDF2-SHA256 (`roomSecretKdfIterations`) and produces a
+  versioned `v2.` secret. Never hand the transport anything unstretched, and
+  never lower the work factor: both reopen cheap offline guessing, and changing
+  the derivation splits old and new clients. Room links from before the work
+  factor carry the legacy (v1) digest, which `resolveRoomLinkSecret` upgrades.
 
 An entry in the transcript is a claim about a torrent, not proof this client has
 anything to do with it, so it can never be what ends a seed on its own: see
-`ChatRoom.stopSeedingEvictedMedia`.
+`ChatRoom.stopSeedingEvictedMedia`. Every room on a host shares one file
+transfer while each sees only its own transcript and offers, so eviction never
+stops a torrent this client started unless the evicting room sent it as inline
+media itself, and a direct-message room stops nothing else (leaving the group
+room ends all seeding). The adapter's inline-media record is counted per room
+(`trackInlineMedia` / `untrackInlineMedia`), so one room letting go of a magnet
+does not erase it while another still shows it.
 
 ## Running it headless
 
@@ -186,6 +207,22 @@ The Vitest `core` project is the authoritative proof: it runs several
 `environment: 'node'` and no setup files. `scripts/tui-spike.ts` is a
 demonstration rather than a test, and its header documents exactly how far it
 currently gets.
+
+### Testing `ChatRoom`
+
+`ChatRoom`'s tests are split by feature area into `chat/ChatRoom.<area>.test.ts`
+(`messaging`, `identity`, `authorVerification`, `transcript`, `inlineMedia`,
+`untrustedInput`, `fileOffers`, `directMessages`, `leave`). Keep it that way:
+
+- Add a test to the file for its area. When a feature fits none of them, start
+  a new `ChatRoom.<area>.test.ts` rather than a catch-all file.
+- Shared setup — client and raw-peer factories, magnet helpers, `waitFor`,
+  `joinAll` and the like — lives in `chat/ChatRoom.testHarness.ts`. Add a new
+  helper there once a second file needs it, instead of copying it between
+  test files.
+- Every file that uses the harness calls `setUpTestIdentities()` at its top
+  level and wraps its tests in `describe('ChatRoom', …)`, so full test names
+  stay stable.
 
 ## Map
 

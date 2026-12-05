@@ -1,34 +1,38 @@
 import { vi } from 'vitest'
-import { act, renderHook, waitFor } from '@testing-library/react'
-import { MutableRefObject, PropsWithChildren, useContext, useMemo } from 'react'
+import { act, render, renderHook, waitFor } from '@testing-library/react'
+import { PropsWithChildren, useContext, useMemo, useRef, useState } from 'react'
 
+import { consoleLogger } from 'adapters/web'
+import { RoomFileTransferContext } from 'contexts/RoomFileTransferContext'
 import { SettingsContext } from 'contexts/SettingsContext'
 import { ShellContext } from 'contexts/ShellContext'
-import { createPlatformAdapters } from 'core/adapters/noop'
-import { ChatRoom } from 'core/chat/ChatRoom'
 import { ChatRoomRegistry } from 'core/chat/ChatRoomRegistry'
 import { encryption } from 'core/crypto/Encryption'
-import {
-  createInMemoryNetwork,
-  InMemoryTransport,
-} from 'core/transport/InMemoryTransport'
 import { TrysteroTransport } from 'core/transport/TrysteroTransport'
-import { itemAt } from 'test-utils/itemAt'
+import { FileTransferService } from 'services/FileTransfer'
 import { mockEncryptionService } from 'test-utils/mocks/mockEncryptionService'
 import { userSettingsContextStubFactory } from 'test-utils/stubs/settingsContext'
+import { itemAt } from 'test-utils/itemAt'
+import { withoutUncaughtErrorReports } from 'test-utils/withoutUncaughtErrorReports'
 
 import { useRoom } from './useRoom'
 
 vi.mock('../../lib/Audio')
 
-const { trysteroLeave, hangingRescindAll, fileTransferServices } = vi.hoisted(
+const { trysteroLeave, hangingRescindAll, serviceRtcConfigs } = vi.hoisted(
   () => ({
-    trysteroLeave: vi.fn(),
+    trysteroLeave: vi.fn(async () => {}),
     hangingRescindAll: { current: false },
-    /** Every service built, in order, so a test can tell whose was destroyed. */
-    fileTransferServices: [] as { destroy: () => Promise<void> }[],
+    // The RTC configuration each service was built with, keyed by the service
+    serviceRtcConfigs: new WeakMap<object, RTCConfiguration>(),
   })
 )
+
+/** Lets the leaves started by an unmount run as far as they can. */
+const flushLeaves = () =>
+  act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
 
 /**
  * A file transfer whose teardown can be made to never settle, which is how
@@ -36,12 +40,6 @@ const { trysteroLeave, hangingRescindAll, fileTransferServices } = vi.hoisted(
  */
 vi.mock('services/FileTransfer', () => ({
   FileTransferService: class {
-    constructor() {
-      fileTransferServices.push(this)
-    }
-
-    destroy = vi.fn(async () => {})
-
     fileTransfer = {
       offer: vi.fn(async () => 'magnet:a'),
       rescind: vi.fn(async () => {}),
@@ -52,24 +50,30 @@ vi.mock('services/FileTransfer', () => ({
       ),
       isOffering: vi.fn(() => false),
     }
+
+    destroy = vi.fn(async () => {})
+
+    constructor(rtcConfig: RTCConfiguration) {
+      serviceRtcConfigs.set(this, rtcConfig)
+    }
   },
 }))
 
 vi.mock('@trystero-p2p/torrent', () => ({
-  selfId: 'self-peer-id',
   joinRoom: () => ({
     makeAction: () => ({
-      send: vi.fn(async () => []),
-      onMessage: null,
-      onReceiveProgress: null,
+      send: vi.fn(async () => {}),
+      onMessage: () => () => {},
+      onReceiveProgress: () => () => {},
     }),
     leave: trysteroLeave,
+    getSelf: async () => ({ peerId: 'self-peer-id' }),
     getPeers: () => ({}),
-    addStream: () => [Promise.resolve()],
+    addStream: async () => {},
     removeStream: () => {},
-    onPeerJoin: null,
-    onPeerLeave: null,
-    onPeerStream: null,
+    onPeerJoin: () => () => {},
+    onPeerLeave: () => () => {},
+    onPeerStream: () => () => {},
   }),
 }))
 
@@ -77,53 +81,71 @@ const userSettingsStub = userSettingsContextStubFactory({ userId: 'self' })
 
 /**
  * The shell's defaults, with the mutable handles it owns made per-test so that
- * one room's transport cannot leak into the next. Every hook rendered with the
- * same wrapper shares them, the way a group room and its direct-message rooms
- * share the shell's.
+ * one room's transport cannot leak into the next.
+ *
+ * `groupFileTransferService` is what `Shell` provides around the peer list,
+ * which is where a direct-message room is rendered.
  */
-const createWrapper = () => {
+const createWrapper = (
+  groupFileTransferService: FileTransferService | null = null
+) => {
   const setPassword = vi.fn()
-  const transportRef: MutableRefObject<TrysteroTransport | null> = {
-    current: null,
+  const registerGroupRoom = vi.fn()
+  const handles: { transportRef: { current: TrysteroTransport | null } } = {
+    transportRef: { current: null },
   }
-  const chatRoomRegistry = new ChatRoomRegistry()
-  const handles = { transportRef, chatRoomRegistry }
 
   const Wrapper = ({ children }: PropsWithChildren) => {
     const shellDefaults = useContext(ShellContext)
+    const transportRef = useRef<TrysteroTransport | null>(null)
+    const [chatRoomRegistry] = useState(() => new ChatRoomRegistry())
+
+    handles.transportRef = transportRef
 
     const shellValue = useMemo(
-      () => ({ ...shellDefaults, transportRef, chatRoomRegistry, setPassword }),
-      [shellDefaults]
+      () => ({
+        ...shellDefaults,
+        transportRef,
+        chatRoomRegistry,
+        setPassword,
+        registerGroupRoom,
+      }),
+      [shellDefaults, chatRoomRegistry]
     )
 
     return (
       <SettingsContext.Provider value={userSettingsStub}>
         <ShellContext.Provider value={shellValue}>
-          {children}
+          <RoomFileTransferContext.Provider value={groupFileTransferService}>
+            {children}
+          </RoomFileTransferContext.Provider>
         </ShellContext.Provider>
       </SettingsContext.Provider>
     )
   }
 
-  return { Wrapper, handles, setPassword }
+  return { Wrapper, handles, setPassword, registerGroupRoom }
 }
 
 const renderRoom = ({
   password,
   targetPeerId,
-  wrapper = createWrapper(),
+  groupFileTransferService,
+  rtcConfig = { iceServers: [] },
 }: {
   password?: string
   targetPeerId?: string
-  wrapper?: ReturnType<typeof createWrapper>
+  groupFileTransferService?: FileTransferService
+  rtcConfig?: RTCConfiguration
 } = {}) => {
-  const { Wrapper, handles, setPassword } = wrapper
+  const { Wrapper, handles, setPassword, registerGroupRoom } = createWrapper(
+    groupFileTransferService
+  )
 
   const rendered = renderHook(
     () =>
       useRoom(
-        { appId: 'test', rtcConfig: { iceServers: [] }, password },
+        { appId: 'test', rtcConfig, password },
         {
           roomId: 'room-123',
           userId: 'self',
@@ -135,14 +157,13 @@ const renderRoom = ({
     { wrapper: Wrapper }
   )
 
-  return { ...rendered, handles, setPassword }
+  return { ...rendered, handles, setPassword, registerGroupRoom }
 }
 
 describe('useRoom', () => {
   beforeEach(() => {
     trysteroLeave.mockClear()
     hangingRescindAll.current = false
-    fileTransferServices.length = 0
   })
 
   test('shows the transcript whenever there is no video on screen', () => {
@@ -211,116 +232,15 @@ describe('useRoom', () => {
     expect(handles.transportRef.current).toBeNull()
   })
 
-  test('destroys the WebTorrent client once the room has left', async () => {
-    const { unmount } = renderRoom()
-    const service = itemAt(fileTransferServices, 0)
-
-    expect(service.destroy).not.toHaveBeenCalled()
-
-    unmount()
-
-    // Without this, every room visited in a tab kept its own client alive,
-    // tracker sockets and all, until the page was closed.
-    await waitFor(() => expect(service.destroy).toHaveBeenCalledTimes(1))
-  })
-
-  test('a hanging rescind keeps the client but not the room', async () => {
-    hangingRescindAll.current = true
-
-    const { unmount } = renderRoom()
-    const service = itemAt(fileTransferServices, 0)
-
-    unmount()
-
-    // The room is left at once regardless...
-    expect(trysteroLeave).toHaveBeenCalled()
-
-    // ...but the client is not destroyed underneath a rescind still using it.
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 0))
-    })
-
-    expect(service.destroy).not.toHaveBeenCalled()
-  })
-
-  test("destroys a direct-message room's client with the group room, not with its dialog", async () => {
-    const wrapper = createWrapper()
-    const group = renderRoom({ wrapper })
-    const firstDialog = renderRoom({ wrapper, targetPeerId: 'peer-1' })
-
-    expect(fileTransferServices).toHaveLength(2)
-
-    const directService = itemAt(fileTransferServices, 1)
-
-    expect(
-      firstDialog.result.current.roomContextValue.fileTransferService
-    ).toBe(directService)
-
-    // The conversation, and the file offers it made, outlive the dialog.
-    firstDialog.unmount()
-
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 0))
-    })
-
-    expect(directService.destroy).not.toHaveBeenCalled()
-
-    // Reopening it picks the conversation's own client back up rather than
-    // starting another that nothing would ever destroy.
-    const secondDialog = renderRoom({ wrapper, targetPeerId: 'peer-1' })
-
-    expect(fileTransferServices).toHaveLength(2)
-    expect(
-      secondDialog.result.current.roomContextValue.fileTransferService
-    ).toBe(directService)
-
-    secondDialog.unmount()
-    group.unmount()
-
-    await waitFor(() => expect(directService.destroy).toHaveBeenCalledTimes(1))
-    expect(itemAt(fileTransferServices, 0).destroy).toHaveBeenCalledTimes(1)
-  })
-
-  test('reuses one client for a direct-message room registered without one', () => {
-    // A conversation built outside this hook, then handed to the registry with
-    // no file transfer of its own.
-    const chatRoom = new ChatRoom({
-      roomId: 'room-123',
-      userId: 'self',
-      customUsername: '',
-      publicKey: encryption.cryptoKeyStub,
-      privateKey: encryption.cryptoKeyStub,
-      transport: new InMemoryTransport(createInMemoryNetwork(), 'self-peer-id'),
-      encryptionService: mockEncryptionService,
-      adapters: createPlatformAdapters({ uuid: () => 'id-1' }),
-      targetPeerId: 'peer-1',
-    })
-    const wrapper = createWrapper()
-
-    wrapper.handles.chatRoomRegistry.setDirect('peer-1', chatRoom)
-
-    const servicesBefore = fileTransferServices.length
-    const firstDialog = renderRoom({ wrapper, targetPeerId: 'peer-1' })
-    const fallbackService =
-      firstDialog.result.current.roomContextValue.fileTransferService
-
-    firstDialog.unmount()
-
-    const secondDialog = renderRoom({ wrapper, targetPeerId: 'peer-1' })
-
-    expect(secondDialog.result.current.chatRoom).toBe(chatRoom)
-    expect(fileTransferServices).toHaveLength(servicesBefore + 1)
-    expect(
-      secondDialog.result.current.roomContextValue.fileTransferService
-    ).toBe(fallbackService)
-  })
-
   test('does not publish a password from a direct-message room', () => {
     // A peer's dialog renders a room with no password of its own, and every
     // peer in the list has one mounted. Publishing `undefined` from there
     // overwrote the private room's password, and the shell's share dialog is
     // built from that.
-    const { setPassword, unmount } = renderRoom({ targetPeerId: 'peer-1' })
+    const { setPassword, unmount } = renderRoom({
+      targetPeerId: 'peer-1',
+      groupFileTransferService: new FileTransferService({}),
+    })
 
     expect(setPassword).not.toHaveBeenCalled()
 
@@ -333,5 +253,296 @@ describe('useRoom', () => {
     const { setPassword } = renderRoom({ password: 'secret' })
 
     expect(setPassword).toHaveBeenCalledWith('secret')
+  })
+
+  describe('file transfer', () => {
+    // Regression test for https://github.com/jeremyckahn/chitchatter/issues/680:
+    // the peer list is rendered by the shell, outside this room, and has to
+    // download the room's offers through the client the room seeds through.
+    test('registers the group room together with the service it seeds through', async () => {
+      const { result, registerGroupRoom, unmount } = renderRoom()
+      const { chatRoom, fileTransferService } = result.current
+
+      expect(registerGroupRoom).toHaveBeenCalledWith({
+        chatRoom,
+        fileTransferService,
+      })
+
+      await act(async () => {
+        await chatRoom.offerFiles([
+          { name: 'doc.pdf', type: 'application/pdf', size: 10 },
+        ])
+      })
+
+      // The instance registered is the one the room's adapters use.
+      expect(fileTransferService.fileTransfer.offer).toHaveBeenCalled()
+
+      unmount()
+
+      expect(registerGroupRoom).toHaveBeenLastCalledWith(null)
+    })
+
+    // The peer list downloads through the registered service, so the room's
+    // relay (TURN) servers have to be in that one for those downloads to
+    // connect on networks that block direct connections.
+    test("registers a service built with the room's relay servers", () => {
+      const rtcConfig: RTCConfiguration = {
+        iceServers: [
+          {
+            urls: 'turn:relay.example.com:3478',
+            username: 'user',
+            credential: 'secret',
+          },
+        ],
+      }
+      const { result, registerGroupRoom } = renderRoom({ rtcConfig })
+      const { fileTransferService } = result.current
+
+      expect(registerGroupRoom).toHaveBeenCalledWith(
+        expect.objectContaining({ fileTransferService })
+      )
+      expect(serviceRtcConfigs.get(fileTransferService)).toBe(rtcConfig)
+    })
+
+    // A DM room used to build a WebTorrent client of its own, which nothing
+    // ever rescinded: only the group room's `leave()` calls `rescindAll`. It
+    // shares the group room's now that a DM room's eviction can no longer stop
+    // a torrent it did not send itself (see the core's "across rooms sharing
+    // one file transfer" tests).
+    test("a direct-message room adopts the group room's service", async () => {
+      const groupFileTransferService = new FileTransferService({})
+      const { result, registerGroupRoom } = renderRoom({
+        targetPeerId: 'peer-1',
+        groupFileTransferService,
+      })
+
+      expect(result.current.fileTransferService).toBe(groupFileTransferService)
+
+      await act(async () => {
+        await result.current.chatRoom.offerFiles([
+          { name: 'doc.pdf', type: 'application/pdf', size: 10 },
+        ])
+      })
+
+      // The room offers through the group's client, so the group room's
+      // `rescindAll` on leave ends what it seeds.
+      expect(groupFileTransferService.fileTransfer.offer).toHaveBeenCalled()
+
+      // Only the group room is published to the shell.
+      expect(registerGroupRoom).not.toHaveBeenCalled()
+    })
+
+    // A peer that leaves and rejoins remounts its DM `Room`, which reuses the
+    // conversation's `ChatRoom` from the registry. A remount that built a new
+    // service would hand components (inline media downloads) a client other
+    // than the one that `ChatRoom` offers and rescinds through.
+    test('a remounted direct-message room is bound to the service its reused ChatRoom offers through', async () => {
+      const groupFileTransferService = new FileTransferService({})
+      const { Wrapper } = createWrapper(groupFileTransferService)
+      const mounts: ReturnType<typeof useRoom>[] = []
+
+      const DirectMessageRoom = () => {
+        mounts.push(
+          useRoom(
+            { appId: 'test', rtcConfig: { iceServers: [] } },
+            {
+              roomId: 'room-123',
+              userId: 'self',
+              publicKey: encryption.cryptoKeyStub,
+              encryptionService: mockEncryptionService,
+              targetPeerId: 'peer-1',
+            }
+          )
+        )
+
+        return null
+      }
+
+      const renderTree = (isMounted: boolean) => (
+        <Wrapper>{isMounted ? <DirectMessageRoom /> : null}</Wrapper>
+      )
+
+      const { rerender } = render(renderTree(true))
+      const first = itemAt(mounts, mounts.length - 1)
+
+      rerender(renderTree(false))
+      rerender(renderTree(true))
+
+      const second = itemAt(mounts, mounts.length - 1)
+
+      expect(second.chatRoom).toBe(first.chatRoom)
+      expect(second.fileTransferService).toBe(groupFileTransferService)
+
+      await act(async () => {
+        await second.chatRoom.offerFiles([
+          { name: 'doc.pdf', type: 'application/pdf', size: 10 },
+        ])
+      })
+
+      expect(second.fileTransferService.fileTransfer.offer).toHaveBeenCalled()
+    })
+
+    test('destroys the WebTorrent client once the room has left', async () => {
+      const { result, unmount } = renderRoom()
+      const { fileTransferService } = result.current
+
+      expect(fileTransferService.destroy).not.toHaveBeenCalled()
+
+      unmount()
+
+      // Without this, every room visited in a tab kept its own client alive,
+      // tracker sockets and all, until the page was closed.
+      await waitFor(() =>
+        expect(fileTransferService.destroy).toHaveBeenCalledTimes(1)
+      )
+    })
+
+    test('a hanging rescind keeps the client but not the room', async () => {
+      hangingRescindAll.current = true
+
+      const { result, unmount } = renderRoom()
+      const { fileTransferService } = result.current
+
+      unmount()
+
+      // The room is left at once regardless...
+      expect(trysteroLeave).toHaveBeenCalled()
+
+      // ...but the client is not destroyed underneath a rescind still using it.
+      await flushLeaves()
+
+      expect(fileTransferService.destroy).not.toHaveBeenCalled()
+    })
+
+    describe('shared with direct-message rooms', () => {
+      /**
+       * A group room and one direct-message room in one tree, the DM room
+       * inside the group room's service the way `Shell` provides it.
+       */
+      const renderGroupWithDirectMessageRoom = () => {
+        const { Wrapper } = createWrapper()
+        const mounts: {
+          group?: ReturnType<typeof useRoom>
+          direct?: ReturnType<typeof useRoom>
+        } = {}
+
+        const DirectMessageRoom = () => {
+          mounts.direct = useRoom(
+            { appId: 'test', rtcConfig: { iceServers: [] } },
+            {
+              roomId: 'room-123',
+              userId: 'self',
+              publicKey: encryption.cryptoKeyStub,
+              encryptionService: mockEncryptionService,
+              targetPeerId: 'peer-1',
+            }
+          )
+
+          return null
+        }
+
+        const GroupRoom = () => {
+          const room = useRoom(
+            { appId: 'test', rtcConfig: { iceServers: [] } },
+            {
+              roomId: 'room-123',
+              userId: 'self',
+              publicKey: encryption.cryptoKeyStub,
+              encryptionService: mockEncryptionService,
+            }
+          )
+
+          mounts.group = room
+
+          return (
+            <RoomFileTransferContext.Provider value={room.fileTransferService}>
+              <DirectMessageRoom />
+            </RoomFileTransferContext.Provider>
+          )
+        }
+
+        const rendered = render(
+          <Wrapper>
+            <GroupRoom />
+          </Wrapper>
+        )
+
+        const { group, direct } = mounts
+
+        if (!group || !direct) throw new Error('Both rooms should have mounted')
+
+        return { ...rendered, group, direct }
+      }
+
+      test('waits for every direct-message room to leave before destroying the client', async () => {
+        const { group, direct, unmount } = renderGroupWithDirectMessageRoom()
+        const { fileTransferService } = group
+
+        expect(direct.fileTransferService).toBe(fileTransferService)
+
+        let finishDirectLeave = () => {}
+
+        vi.spyOn(direct.chatRoom, 'leave').mockImplementation(
+          () =>
+            new Promise<void>(resolve => {
+              finishDirectLeave = resolve
+            })
+        )
+
+        unmount()
+        await flushLeaves()
+
+        // The group room has left, but the conversation sharing its client
+        // has not.
+        expect(fileTransferService.destroy).not.toHaveBeenCalled()
+
+        finishDirectLeave()
+
+        await waitFor(() =>
+          expect(fileTransferService.destroy).toHaveBeenCalledTimes(1)
+        )
+      })
+
+      test('destroys the client even when a leave fails', async () => {
+        const { group, direct, unmount } = renderGroupWithDirectMessageRoom()
+        const { fileTransferService } = group
+        const failure = new Error('boom')
+        const logError = vi
+          .spyOn(consoleLogger, 'error')
+          .mockImplementation(() => {})
+
+        vi.spyOn(direct.chatRoom, 'leave').mockRejectedValue(failure)
+
+        unmount()
+
+        // A failed leave has still finished with the client, and skipping the
+        // destroy would leak it.
+        await waitFor(() =>
+          expect(fileTransferService.destroy).toHaveBeenCalledTimes(1)
+        )
+        expect(logError).toHaveBeenCalledWith(failure)
+
+        logError.mockRestore()
+      })
+    })
+
+    test("a direct-message room refuses to render outside the group room's service", () => {
+      expect(() =>
+        withoutUncaughtErrorReports(() =>
+          renderRoom({ targetPeerId: 'peer-1' })
+        )
+      ).toThrow(/outside the group room's RoomFileTransferContext/)
+    })
+
+    test('a group room builds its own service rather than adopting one', () => {
+      const unrelatedFileTransferService = new FileTransferService({})
+      const { result } = renderRoom({
+        groupFileTransferService: unrelatedFileTransferService,
+      })
+
+      expect(result.current.fileTransferService).not.toBe(
+        unrelatedFileTransferService
+      )
+    })
   })
 })

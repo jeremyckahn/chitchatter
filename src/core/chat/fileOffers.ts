@@ -1,3 +1,4 @@
+import { isSameMagnetUri } from 'core/chat/magnetUri'
 import { generateRandomBase64Url } from 'core/crypto/random'
 import { FILE_KEY_BYTE_LENGTH, FileOfferMetadata } from 'core/models/chat'
 
@@ -102,19 +103,20 @@ export const isOfferedByAnotherPeer = (
 ): boolean =>
   Object.entries(offers).some(
     ([offeringPeerId, offer]) =>
-      offeringPeerId !== peerId && offer.magnetURI === magnetURI
+      offeringPeerId !== peerId && isSameMagnetUri(offer.magnetURI, magnetURI)
   )
 
 /**
- * Whether an offer should be rescinded now that it has been withdrawn or its
- * peer has left.
+ * Whether an offer should be rescinded now that it has been withdrawn, replaced
+ * or its peer has left.
  *
- * Offers made up entirely of inline media are exempt: that content is rendered
- * in the transcript and stays reachable after the offer itself is gone, so
- * rescinding it would break already-delivered messages. That flag is written by
- * the offering peer, so it cannot be the only protection: `isProtected` is the
- * receiver's own knowledge of what must stay seeded (files it originated, and
- * anything its transcript refers to) and always wins.
+ * Nothing the offering peer wrote decides this, its `isAllInlineMedia` flag
+ * included. `isProtected` is the receiver's own knowledge of what must stay
+ * seeded (files it originated, anything a transcript refers to, and whatever
+ * the caller adds), and it is the only thing that spares an offer here.
+ * Inline media is covered that way: `ChatRoom.sendInlineMedia` posts a
+ * transcript entry under a key of its own, so its torrent is not the one an
+ * offer of the same file made.
  */
 export const shouldRescindOffer = (
   metadata: FileOfferMetadata | undefined | null,
@@ -123,7 +125,6 @@ export const shouldRescindOffer = (
 ): boolean =>
   Boolean(
     metadata &&
-      !metadata.isAllInlineMedia &&
       !isProtected(metadata.magnetURI) &&
       isOffering(metadata.magnetURI)
   )

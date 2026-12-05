@@ -14,9 +14,9 @@ import {
   PeerHookType,
   PeerStreamType,
   ActionNamespace,
+  MessageContext,
 } from 'core/transport/types'
 import { usePeerAction } from 'hooks/usePeerAction'
-import { MessageContext } from 'trystero'
 
 import { createPeerAudio, releasePeerAudio } from './peerAudio'
 

@@ -11,6 +11,7 @@ import {
   StorageAdapter,
 } from 'core/adapters/types'
 import { FileHandle } from 'core/chat/fileOffers'
+import { getMagnetKey } from 'core/chat/magnetUri'
 import { time } from 'core/lib/Time'
 import { getSharedAudio } from 'lib/Audio'
 import type { FileTransfer } from 'secure-file-transfer'
@@ -61,10 +62,16 @@ export interface FileTransferSource {
 }
 
 interface SharedMagnetRecord {
-  /** Torrents this client started with `offer`. */
+  /** Torrents this client started with `offer`, keyed by canonical magnet key. */
   originated: Set<string>
-  /** Magnets that are inline media in some room's transcript. */
-  inlineMedia: Set<string>
+  /**
+   * Magnets that are inline media in some room's transcript, keyed by
+   * canonical magnet key, with how many rooms show each. A magnet is forgotten
+   * only once the last of them lets go.
+   */
+  inlineMedia: Map<string, number>
+  /** Latest raw magnet URI handed to `fileTransfer.offer` per canonical magnet key. */
+  rawByKey: Map<string, string>
 }
 
 const recordsBySource = new WeakMap<FileTransferSource, SharedMagnetRecord>()
@@ -84,7 +91,8 @@ const getSharedMagnetRecord = (source: FileTransferSource) => {
 
   const created: SharedMagnetRecord = {
     originated: new Set(),
-    inlineMedia: new Set(),
+    inlineMedia: new Map(),
+    rawByKey: new Map(),
   }
 
   recordsBySource.set(source, created)
@@ -103,7 +111,16 @@ export const createWebFileTransfer = (
   fileTransferService: FileTransferSource
 ): FileTransferAdapter => {
   const { fileTransfer } = fileTransferService
-  const { originated, inlineMedia } = getSharedMagnetRecord(fileTransferService)
+  const { originated, inlineMedia, rawByKey } =
+    getSharedMagnetRecord(fileTransferService)
+
+  const resolveRawMagnet = (magnetURI: string) => {
+    if (fileTransfer.isOffering(magnetURI)) return magnetURI
+
+    const known = rawByKey.get(getMagnetKey(magnetURI))
+
+    return known && fileTransfer.isOffering(known) ? known : magnetURI
+  }
 
   return {
     offer: async (files: readonly FileHandle[], fileKey: string) => {
@@ -111,32 +128,55 @@ export const createWebFileTransfer = (
         files as unknown as File[],
         fileKey
       )
+      const key = getMagnetKey(magnetURI)
 
-      originated.add(magnetURI)
+      originated.add(key)
+      rawByKey.set(key, magnetURI)
 
       return magnetURI
     },
     rescind: async (magnetURI: string) => {
-      originated.delete(magnetURI)
-      inlineMedia.delete(magnetURI)
+      const target = resolveRawMagnet(magnetURI)
+      const key = getMagnetKey(magnetURI)
 
-      await fileTransfer.rescind(magnetURI)
+      // The inline-media count is left alone: it belongs to the rooms that
+      // show the magnet, and each releases its own claim when it stops.
+      originated.delete(key)
+      rawByKey.delete(key)
+
+      await fileTransfer.rescind(target)
     },
     rescindAll: async () => {
       originated.clear()
       inlineMedia.clear()
+      rawByKey.clear()
 
       await fileTransfer.rescindAll()
     },
-    isOffering: (magnetURI: string) => fileTransfer.isOffering(magnetURI),
-    isOriginated: (magnetURI: string) => originated.has(magnetURI),
+    isOffering: (magnetURI: string) =>
+      fileTransfer.isOffering(resolveRawMagnet(magnetURI)),
+    isOriginated: (magnetURI: string) =>
+      originated.has(getMagnetKey(magnetURI)),
     trackInlineMedia: (magnetURI: string) => {
-      inlineMedia.add(magnetURI)
+      const key = getMagnetKey(magnetURI)
+
+      inlineMedia.set(key, (inlineMedia.get(key) ?? 0) + 1)
     },
     untrackInlineMedia: (magnetURI: string) => {
-      inlineMedia.delete(magnetURI)
+      const key = getMagnetKey(magnetURI)
+      const count = inlineMedia.get(key)
+
+      // Already forgotten, as after `rescindAll`: nothing left to release.
+      if (count === undefined) return
+
+      if (count > 1) {
+        inlineMedia.set(key, count - 1)
+      } else {
+        inlineMedia.delete(key)
+      }
     },
-    isInlineMedia: (magnetURI: string) => inlineMedia.has(magnetURI),
+    isInlineMedia: (magnetURI: string) =>
+      inlineMedia.has(getMagnetKey(magnetURI)),
   }
 }
 

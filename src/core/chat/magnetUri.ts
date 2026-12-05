@@ -28,7 +28,82 @@ export const magnetUriMaxLength = 4096
 
 const maxTrackers = 32
 
-const bitTorrentInfoHashTopic = /^urn:btih:(?:[0-9a-f]{40}|[a-z2-7]{32})$/i
+const bitTorrentInfoHashTopic = /^urn:btih:([0-9a-f]{40}|[a-z2-7]{32})$/i
+
+const base32Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+
+const base32ToHex = (value: string): string => {
+  let bits = 0
+  let bitCount = 0
+  let hex = ''
+
+  for (const ch of value.toUpperCase()) {
+    const idx = base32Alphabet.indexOf(ch)
+
+    bits = (bits << 5) | idx
+    bitCount += 5
+
+    while (bitCount >= 8) {
+      bitCount -= 8
+      hex += ((bits >> bitCount) & 0xff).toString(16).padStart(2, '0')
+    }
+  }
+
+  return hex
+}
+
+/**
+ * Extracts the canonical 40-character lowercase hex v1 BitTorrent infohash
+ * from a magnet URI, converting 32-character base32 hashes to hex.
+ * Returns `null` if the string carries no valid `urn:btih:` topic or carries
+ * conflicting `urn:btih:` hashes.
+ */
+export const getMagnetInfoHash = (magnetURI: string): string | null => {
+  if (!magnetURI.startsWith(magnetPrefix)) return null
+
+  let infoHash: string | null = null
+
+  for (const param of magnetURI.slice(magnetPrefix.length).split('&')) {
+    const separator = param.indexOf('=')
+
+    if (separator === -1) continue
+
+    if (param.slice(0, separator) !== MagnetParam.EXACT_TOPIC) continue
+
+    const match = bitTorrentInfoHashTopic.exec(param.slice(separator + 1))
+
+    if (!match) continue
+
+    const [, rawHash] = match
+
+    if (rawHash === undefined) continue
+
+    const next =
+      rawHash.length === 32 ? base32ToHex(rawHash) : rawHash.toLowerCase()
+
+    if (infoHash !== null && infoHash !== next) return null
+
+    infoHash = next
+  }
+
+  return infoHash
+}
+
+/**
+ * Canonical bookkeeping key for a magnet URI. Magnet URIs that refer to the
+ * same v1 torrent (regardless of infohash case, base32 vs hex encoding, or
+ * parameter order/extras) map to the same key. Non-btih strings fall back to
+ * themselves unchanged.
+ */
+export const getMagnetKey = (magnetURI: string): string => {
+  const infoHash = getMagnetInfoHash(magnetURI)
+
+  return infoHash ? `btih:${infoHash}` : magnetURI
+}
+
+/** Whether two magnet URIs refer to the same torrent. */
+export const isSameMagnetUri = (a: string, b: string): boolean =>
+  getMagnetKey(a) === getMagnetKey(b)
 
 /** The BEP 52 multihash of a hybrid torrent: `1220` is sha2-256, 32 bytes. */
 const bitTorrentV2InfoHashTopic = /^urn:btmh:1220[0-9a-f]{64}$/i

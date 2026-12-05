@@ -21,6 +21,7 @@ import {
   signIdentityChallenge,
   verifyIdentityChallenge,
 } from 'core/chat/identity'
+import { getMagnetKey, isSameMagnetUri } from 'core/chat/magnetUri'
 import {
   applyPeerUpdate,
   findPeer,
@@ -200,12 +201,22 @@ export class ChatRoom extends EventTarget {
   private selfFileOffer: Readonly<FileReference> | null = null
 
   /**
-   * Magnets a peer announced as all inline media. Their torrents outlive the
-   * offer, so a later claim on the same magnet cannot be used to destroy them.
-   * Pruned once nothing is seeding a magnet and no peer offers it: see
-   * {@link pruneRetainedMagnet}.
+   * The distinct inline-media magnets in this room's transcript that it has
+   * reported to the adapter with `trackInlineMedia`. The adapter's record is
+   * shared by every room on the file transfer and counts them per room, so
+   * each room tracks a magnet once and releases it once: see
+   * {@link syncTrackedInlineMedia}. Keyed by canonical magnet key, so alias
+   * spellings of one torrent are one claim, with the URI it was tracked under.
    */
-  private retainedMagnetUris: Set<string> = new Set()
+  private trackedInlineMedia: Map<string, string> = new Map()
+
+  /**
+   * Magnets this room started seeding through {@link sendInlineMedia}. Only
+   * these are this room's own to stop seeding when they scroll out of its
+   * transcript: see {@link mayStopSeedingOnEviction}. Keyed by canonical
+   * magnet key.
+   */
+  private sentInlineMediaKeys: Set<string> = new Set()
 
   private selfOfferedFiles: readonly FileHandle[] | null = null
 
@@ -454,10 +465,19 @@ export class ChatRoom extends EventTarget {
     this.disconnectReceivers = []
     this.senders = null
 
+    // A room that has been left shows nothing any more, so it no longer stands
+    // behind the inline media in its transcript. The rooms still open keep
+    // their own claim on any of it they show.
+    for (const magnetURI of this.trackedInlineMedia.values()) {
+      this.adapters.fileTransfer.untrackInlineMedia(magnetURI)
+    }
+
+    this.trackedInlineMedia.clear()
+    this.sentInlineMediaKeys.clear()
+
     // Our file offers are only reachable while we are in the room, so leaving
-    // ends the seeding. Only the group room offers files, so only it has
-    // offers to rescind; whatever a host built for a direct-message room is
-    // released by the disposer it registered with `ChatRoomRegistry`.
+    // ends the seeding. A direct-message room shares the group room's file
+    // transfer, so only the group room may do this.
     if (!this.isDirectMessageRoom) {
       try {
         await this.adapters.fileTransfer.rescindAll()
@@ -568,6 +588,15 @@ export class ChatRoom extends EventTarget {
       const fileKey = generateFileKey()
       const magnetURI = await this.adapters.fileTransfer.offer(files, fileKey)
 
+      // Left while the offer was being made: nothing will post or rescind it.
+      if (this.hasLeft) {
+        this.stopSeeding(magnetURI)
+
+        return
+      }
+
+      this.sentInlineMediaKeys.add(getMagnetKey(magnetURI))
+
       const unsentInlineMedia: UnsentInlineMedia = {
         authorId: this.userId,
         magnetURI,
@@ -653,6 +682,14 @@ export class ChatRoom extends EventTarget {
     const fileKey = generateFileKey()
     const magnetURI = await this.adapters.fileTransfer.offer(files, fileKey)
 
+    // Left while the offer was being made, so `leave()` has already rescinded
+    // everything it knew about. Nothing else would ever end this one.
+    if (this.hasLeft) {
+      this.stopSeeding(magnetURI)
+
+      return
+    }
+
     this.setSelfFileOffer({ magnetURI, fileKey }, files)
 
     try {
@@ -664,9 +701,7 @@ export class ChatRoom extends EventTarget {
       // The torrent exists by now, but nobody was told about it. Left seeding
       // it would still be handed to every future joiner by `greetPeer`, while
       // the caller reports the share as failed and has no stop control left to
-      // undo it with. Unlike `rescindFileOffer` this does not spare inline
-      // media, because the transcript entry that would keep needing it is only
-      // created once this send has succeeded.
+      // undo it with.
       this.setSelfFileOffer(null, null)
 
       this.stopSeeding(magnetURI)
@@ -681,8 +716,6 @@ export class ChatRoom extends EventTarget {
     const magnetURI = this.getSelfFileOfferMagnetUri()
 
     if (!magnetURI) return
-
-    const isAllInlineMedia = isEveryFileInlineMedia(this.selfOfferedFiles)
 
     // Cleared before anything that can fail: the user asked to stop sharing, so
     // the room stops offering whether or not the announcement gets through.
@@ -700,9 +733,12 @@ export class ChatRoom extends EventTarget {
       failure = error
     }
 
-    // Inline media stays seeded: it is still in the transcript on both sides,
-    // where it has to remain reachable.
-    if (!isAllInlineMedia && this.adapters.fileTransfer.isOffering(magnetURI)) {
+    // An offer of inline media ends like any other. The web app also posts a
+    // shared image into the transcript, but through `sendInlineMedia` and so
+    // under a key of its own: the torrent that ends here is not the one the
+    // transcript shows. Nothing a peer has posted is consulted, or a peer
+    // could keep this client seeding a file its user asked to stop sharing.
+    if (this.adapters.fileTransfer.isOffering(magnetURI)) {
       try {
         await this.adapters.fileTransfer.rescind(magnetURI)
       } catch (error) {
@@ -935,12 +971,6 @@ export class ChatRoom extends EventTarget {
     // An empty backfill changes nothing, and must not use up the chance of a
     // later peer's: the log is still empty.
     if (!parsed.messageLog.length) return
-
-    for (const message of parsed.messageLog) {
-      if (isInlineMedia(message)) {
-        this.adapters.fileTransfer.trackInlineMedia(message.magnetURI)
-      }
-    }
 
     this.setMessageLog(parsed.messageLog)
 
@@ -1238,7 +1268,7 @@ export class ChatRoom extends EventTarget {
         statement: {
           roomId: this.roomId,
           userId: this.userId,
-          proverPeerId: this.transport.selfId,
+          proverPeerId: await this.transport.getSelfId(),
           challenge,
         },
       })
@@ -1382,17 +1412,19 @@ export class ChatRoom extends EventTarget {
     }
 
     if (metadata) {
-      const replaced = this.fileOffers[peerId]
+      const standing = this.fileOffers[peerId]
+      const replaced =
+        standing && standing.magnetURI !== metadata.magnetURI ? standing : null
 
-      if (metadata.isAllInlineMedia) {
-        this.retainedMagnetUris.add(metadata.magnetURI)
+      // A peer that moves on to another file no longer stands behind the one
+      // it was offering, so that offer ends as a withdrawal would. Otherwise
+      // the old file would be left seeding with no offer on record, and no
+      // later withdrawal or departure would name it.
+      if (replaced && this.shouldStopSeedingOffer(peerId, replaced)) {
+        this.stopSeeding(replaced.magnetURI)
       }
 
       this.fileOffers = applyFileOffer(this.fileOffers, peerId, metadata)
-
-      if (replaced && replaced.magnetURI !== metadata.magnetURI) {
-        this.pruneRetainedMagnet(peerId, replaced.magnetURI)
-      }
     } else {
       const withdrawn = this.fileOffers[peerId]
 
@@ -1401,8 +1433,6 @@ export class ChatRoom extends EventTarget {
       }
 
       this.fileOffers = removeFileOffer(this.fileOffers, peerId)
-
-      if (withdrawn) this.pruneRetainedMagnet(peerId, withdrawn.magnetURI)
     }
 
     // `updatePeer` skips no-op updates by reference, so a repeated offer has
@@ -1426,8 +1456,8 @@ export class ChatRoom extends EventTarget {
   }
 
   /**
-   * Whether a peer's withdrawn (or departed) offer means this client should
-   * stop seeding it. Decided from this client's own records, not from anything
+   * Whether a peer's withdrawn or replaced offer, or a departed peer's, means
+   * this client should stop seeding it. Decided from this client's own records, not from anything
    * the peer wrote: see {@link shouldRescindOffer}.
    */
   private shouldStopSeedingOffer = (
@@ -1451,32 +1481,14 @@ export class ChatRoom extends EventTarget {
     )
   }
 
-  /**
-   * Forgets a retained magnet once there is nothing left for the retention to
-   * protect: this client is not seeding it and no present peer offers it.
-   *
-   * The set is filled from a flag the offering peer writes, so left alone it
-   * grows with every flagged offer a peer sends for the whole session. Pruning
-   * keeps it to the offers that are live and the torrents this client seeds.
-   * Called with the peer whose offer just ended or was replaced; `peerId` is
-   * excluded from the "somebody else still offers it" check, as it no longer
-   * does.
-   */
-  private pruneRetainedMagnet = (peerId: string, magnetURI: string) => {
-    if (!this.retainedMagnetUris.has(magnetURI)) return
-    if (this.adapters.fileTransfer.isOffering(magnetURI)) return
-    if (isOfferedByAnotherPeer(this.fileOffers, peerId, magnetURI)) return
-
-    this.retainedMagnetUris.delete(magnetURI)
-  }
-
   private isProtectedFromPeerRescind = (magnetURI: string) =>
     this.adapters.fileTransfer.isOriginated(magnetURI) ||
-    this.retainedMagnetUris.has(magnetURI) ||
     // Checked against the adapter as well as this room's own transcript: a
     // direct-message room's images are in a transcript this room cannot see.
     this.adapters.fileTransfer.isInlineMedia(magnetURI) ||
-    getInlineMediaUris(this.messageLog).includes(magnetURI)
+    getInlineMediaUris(this.messageLog).some(uri =>
+      isSameMagnetUri(uri, magnetURI)
+    )
 
   private handlePeerJoin = (peerId: string) => {
     this.departedPeerIds.delete(peerId)
@@ -1556,7 +1568,6 @@ export class ChatRoom extends EventTarget {
     // leave them holding a departed peer's.
     if (offer) {
       this.fileOffers = removeFileOffer(this.fileOffers, peerId)
-      this.pruneRetainedMagnet(peerId, offer.magnetURI)
       this.emit(ChatRoomEvent.FILE_OFFER_CHANGE, { peerId, metadata: null })
     }
 
@@ -1673,10 +1684,6 @@ export class ChatRoom extends EventTarget {
     this.targetPeerId ? { target: this.targetPeerId } : undefined
 
   private appendToMessageLog = (message: Message | InlineMedia) => {
-    if (isInlineMedia(message)) {
-      this.adapters.fileTransfer.trackInlineMedia(message.magnetURI)
-    }
-
     this.setMessageLog([...this.messageLog, message])
   }
 
@@ -1697,11 +1704,52 @@ export class ChatRoom extends EventTarget {
       this.transcriptSizeLimit
     )
 
+    // Released before eviction is judged, so that the adapter's record then
+    // says whether any *other* room still shows an evicted magnet.
+    this.syncTrackedInlineMedia(messageLog)
     this.stopSeedingEvictedMedia(evicted, messageLog)
 
     this.messageLog = messageLog
     this.messageLogSnapshot = messageLog
     this.emit(ChatRoomEvent.MESSAGE_LOG_CHANGE, { messageLog })
+  }
+
+  /**
+   * Brings the adapter's shared record in line with the inline media this
+   * room's transcript now shows: tracks each magnet that has just appeared and
+   * releases each one that has just left, once per room either way.
+   *
+   * The record is shared by every room on the file transfer, so it has to
+   * count rooms rather than hold a flag. Otherwise a direct-message room whose
+   * transcript lost a magnet would erase it from the record while the group
+   * room still shows it, and the group room would lose the protection the
+   * record gives it (see {@link isProtectedFromPeerRescind}).
+   */
+  private syncTrackedInlineMedia = (messageLog: MessageLog) => {
+    const shown = new Map<string, string>()
+
+    for (const magnetURI of getInlineMediaUris(messageLog)) {
+      const key = getMagnetKey(magnetURI)
+
+      if (!shown.has(key)) shown.set(key, magnetURI)
+    }
+
+    for (const [key, magnetURI] of this.trackedInlineMedia) {
+      if (shown.has(key)) continue
+
+      this.trackedInlineMedia.delete(key)
+      this.adapters.fileTransfer.untrackInlineMedia(magnetURI)
+    }
+
+    // A room that has been left must not take a claim it will never release.
+    if (this.hasLeft) return
+
+    for (const [key, magnetURI] of shown) {
+      if (this.trackedInlineMedia.has(key)) continue
+
+      this.trackedInlineMedia.set(key, magnetURI)
+      this.adapters.fileTransfer.trackInlineMedia(magnetURI)
+    }
   }
 
   /**
@@ -1711,29 +1759,44 @@ export class ChatRoom extends EventTarget {
    * An entry is a claim about a torrent, not proof this client has anything to
    * do with it: a peer's transcript can name any magnet it has seen, including
    * one for a file this client is offering. So an entry going away ends the
-   * seed only when nothing else stands behind it — no entry still in the log,
-   * no offer of our own, and no present peer offering it. That is the rule
+   * seed only when nothing else stands behind it — no entry still in this or
+   * any other room's transcript, no offer of our own, no present peer offering
+   * it — and when the torrent is this room's to stop at all: see
+   * {@link mayStopSeedingOnEviction}. That is the rule
    * {@link shouldStopSeedingOffer} applies to a withdrawn offer, for the same
    * reason: a magnet is a bearer identifier anyone can write.
+   *
+   * Runs after {@link syncTrackedInlineMedia} has released the evicted
+   * magnets, so the adapter's record speaks only for the other rooms.
    */
   private stopSeedingEvictedMedia = (
     evicted: MessageLog,
     remaining: MessageLog
   ) => {
-    // Distinct, so a magnet evicted twice in one batch (an image sent twice) is
-    // let go of once. Checked first, as nearly every call evicts nothing.
-    const evictedUris = new Set(getInlineMediaUris(evicted))
+    // Distinct by canonical torrent key, so a magnet evicted twice in one batch
+    // (even under alternate URI spellings) is let go of once. Checked first, as
+    // nearly every call evicts nothing.
+    const evictedByKey = new Map<string, string>()
 
-    if (!evictedUris.size) return
+    for (const uri of getInlineMediaUris(evicted)) {
+      const key = getMagnetKey(uri)
 
-    const stillShown = new Set(getInlineMediaUris(remaining))
+      if (!evictedByKey.has(key)) evictedByKey.set(key, uri)
+    }
 
-    for (const magnetURI of evictedUris) {
-      if (stillShown.has(magnetURI)) continue
+    if (!evictedByKey.size) return
 
-      this.adapters.fileTransfer.untrackInlineMedia(magnetURI)
+    const stillShown = new Set(getInlineMediaUris(remaining).map(getMagnetKey))
+
+    for (const [key, magnetURI] of evictedByKey) {
+      if (stillShown.has(key)) continue
+
+      // Another room's transcript still shows it.
+      if (this.adapters.fileTransfer.isInlineMedia(magnetURI)) continue
 
       if (this.isStillOffered(magnetURI)) continue
+
+      if (!this.mayStopSeedingOnEviction(magnetURI)) continue
 
       if (this.adapters.fileTransfer.isOffering(magnetURI)) {
         this.stopSeeding(magnetURI)
@@ -1741,10 +1804,42 @@ export class ChatRoom extends EventTarget {
     }
   }
 
+  /**
+   * Whether an evicted magnet is this room's to stop seeding.
+   *
+   * Media this room sent itself always is: nothing but its own transcript
+   * entry stood behind it. Beyond that, the file transfer is shared with every
+   * other room, and this room can only see its own offers:
+   *
+   * - A torrent this client started (`isOriginated`) belongs to whichever room
+   *   offered it — possibly one whose offer this room cannot see, such as the
+   *   group share a direct-message peer names to end it. It is stopped by its
+   *   own room's rescind, or by leaving.
+   * - A direct-message room does not stop anything else either. A torrent it
+   *   did not start may be one this client re-seeds for the group room, which
+   *   it cannot see the offers of, so a DM peer naming that magnet in one entry
+   *   and pushing it out with more would end the group's seed. Leaving the group
+   *   room still ends all seeding, as {@link shouldStopSeedingOffer} relies on.
+   */
+  private mayStopSeedingOnEviction = (magnetURI: string) => {
+    if (this.sentInlineMediaKeys.has(getMagnetKey(magnetURI))) return true
+
+    if (this.isDirectMessageRoom) return false
+
+    return !this.adapters.fileTransfer.isOriginated(magnetURI)
+  }
+
   /** Whether this client or a present peer has an offer standing for a magnet. */
-  private isStillOffered = (magnetURI: string) =>
-    this.getSelfFileOfferMagnetUri() === magnetURI ||
-    Object.values(this.fileOffers).some(offer => offer.magnetURI === magnetURI)
+  private isStillOffered = (magnetURI: string) => {
+    const selfMagnet = this.getSelfFileOfferMagnetUri()
+
+    return (
+      (selfMagnet !== null && isSameMagnetUri(selfMagnet, magnetURI)) ||
+      Object.values(this.fileOffers).some(offer =>
+        isSameMagnetUri(offer.magnetURI, magnetURI)
+      )
+    )
+  }
 
   private setPeers = (peers: Peer[]) => {
     this.peers = peers
@@ -1776,7 +1871,7 @@ export class ChatRoom extends EventTarget {
    * end of the process in the Node host this core is built for.
    */
   private stopSeeding = (magnetURI: string) => {
-    this.retainedMagnetUris.delete(magnetURI)
+    this.sentInlineMediaKeys.delete(getMagnetKey(magnetURI))
 
     void this.adapters.fileTransfer
       .rescind(magnetURI)

@@ -6,27 +6,83 @@ import { WholePageLoading } from 'components/Loading'
 import { PasswordPrompt } from 'components/PasswordPrompt'
 import { allowAdvancedRoomLinkSharing } from 'components/Shell/constants'
 import { ShellContext } from 'contexts/ShellContext'
+import { useDelayedFlag } from 'hooks/useDelayedFlag'
 import { useThrottledRoomMount } from 'hooks/useThrottledRoomMount'
 import { encryption } from 'core/crypto/Encryption'
 import { notification } from 'services/Notification'
 
-interface PublicRoomProps {
+interface PrivateRoomProps {
   userId: string
 }
 
-export function PrivateRoom({ userId }: PublicRoomProps) {
+interface PrivateRoomContentProps extends PrivateRoomProps {
+  roomId: string
+}
+
+/** Where the room secret comes from, while it is not yet known. */
+export enum RoomSecretSource {
+  /** Nothing usable in the link: ask for the password. */
+  PROMPT = 'prompt',
+  /** Deriving the secret from the link, with no prompt on screen. */
+  LINK = 'link',
+  /** The link carried a secret that could not be read. */
+  INVALID_LINK = 'invalidLink',
+}
+
+export const invalidLinkNotice =
+  "This room link couldn't be read. Enter the room password to join."
+
+export const joiningSecurelyLabel = 'Joining securely…'
+
+interface RoomLinkParams {
+  secret: string | null
+  pwd: string | null
+}
+
+const readRoomLinkParams = (): RoomLinkParams => {
+  const urlParams = new URLSearchParams(window.location.hash.substring(1))
+
+  return { secret: urlParams.get('secret'), pwd: urlParams.get('pwd') }
+}
+
+const initialSecretSource = ({
+  secret,
+  pwd,
+}: RoomLinkParams): RoomSecretSource =>
+  secret !== null || (pwd !== null && pwd.length > 0)
+    ? RoomSecretSource.LINK
+    : RoomSecretSource.PROMPT
+
+export function PrivateRoom({ userId }: PrivateRoomProps) {
   const { roomId = '' } = useParams()
+
+  // Keying on the room ID remounts the page when the route's room changes, so
+  // room-scoped state (the secret, the link parameters) is not carried over.
+  return <PrivateRoomContent key={roomId} roomId={roomId} userId={userId} />
+}
+
+function PrivateRoomContent({ roomId, userId }: PrivateRoomContentProps) {
   const { setTitle } = useContext(ShellContext)
   const canMount = useThrottledRoomMount(roomId)
 
-  const urlParams = new URLSearchParams(window.location.hash.substring(1))
+  // Read once: the hash is cleared below, and must not be re-read (or
+  // re-derived) on every render.
+  const [linkParams] = useState(readRoomLinkParams)
+  const [secret, setSecret] = useState('')
+  const [secretSource, setSecretSource] = useState(() =>
+    initialSecretSource(linkParams)
+  )
 
-  if (allowAdvancedRoomLinkSharing && window.location.hash.length > 0) {
-    // Clear secret from address bar
-    window.history.replaceState(window.history.state, '', '#')
-  }
+  const isResolvingLink =
+    secret.length === 0 && secretSource === RoomSecretSource.LINK
+  const showJoiningLabel = useDelayedFlag(isResolvingLink)
 
-  const [secret, setSecret] = useState(urlParams.get('secret') ?? '')
+  useEffect(() => {
+    if (allowAdvancedRoomLinkSharing && window.location.hash.length > 0) {
+      // Clear secret from address bar
+      window.history.replaceState(window.history.state, '', '#')
+    }
+  }, [])
 
   useEffect(() => {
     notification.requestPermission()
@@ -36,26 +92,78 @@ export function PrivateRoom({ userId }: PublicRoomProps) {
     setTitle(`Room: ${roomId}`)
   }, [roomId, setTitle])
 
-  const handlePasswordEntered = async (password: string) => {
-    if (password.length !== 0)
-      setSecret(await encryption.encodePassword(roomId, password))
+  useEffect(() => {
+    const { secret: linkSecret, pwd } = linkParams
+    let isCancelled = false
+
+    const resolveLinkSecret = async () => {
+      if (linkSecret !== null) {
+        // Links copied before the room secret had a work factor carry the
+        // legacy digest, which is upgraded here without needing the password.
+        const resolvedSecret = await encryption.resolveRoomLinkSecret(
+          roomId,
+          linkSecret
+        )
+
+        if (isCancelled) return
+
+        if (resolvedSecret === undefined) {
+          setSecretSource(RoomSecretSource.INVALID_LINK)
+        } else {
+          setSecret(resolvedSecret)
+        }
+
+        return
+      }
+
+      if (pwd !== null && pwd.length > 0) {
+        const derivedSecret = await encryption.encodePassword(roomId, pwd)
+
+        if (!isCancelled) setSecret(derivedSecret)
+      }
+    }
+
+    resolveLinkSecret().catch((error: unknown) => {
+      console.error(error)
+      if (!isCancelled) setSecretSource(RoomSecretSource.INVALID_LINK)
+    })
+
+    return () => {
+      isCancelled = true
+    }
+  }, [linkParams, roomId])
+
+  const handlePasswordEntered = async (password: string): Promise<void> => {
+    if (password.length === 0) return
+
+    setSecret(await encryption.encodePassword(roomId, password))
   }
-
-  if (urlParams.has('pwd') && !urlParams.has('secret'))
-    handlePasswordEntered(urlParams.get('pwd') ?? '')
-
-  const awaitingSecret = secret.length === 0
 
   if (!canMount) {
     return <WholePageLoading />
   }
 
-  return awaitingSecret ? (
+  if (secret.length > 0) {
+    return <Room userId={userId} roomId={roomId} password={secret} />
+  }
+
+  if (isResolvingLink) {
+    return (
+      <WholePageLoading
+        label={showJoiningLabel ? joiningSecurelyLabel : undefined}
+      />
+    )
+  }
+
+  return (
     <PasswordPrompt
-      isOpen={awaitingSecret}
+      isOpen
       onPasswordEntered={handlePasswordEntered}
+      notice={
+        secretSource === RoomSecretSource.INVALID_LINK
+          ? invalidLinkNotice
+          : undefined
+      }
     />
-  ) : (
-    <Room userId={userId} roomId={roomId} password={secret} />
   )
 }

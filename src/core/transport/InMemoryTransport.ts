@@ -126,9 +126,7 @@ export const createInMemoryNetwork = () => new InMemoryNetwork()
 export class InMemoryTransport implements PeerTransport {
   readonly peerId: string
 
-  get selfId() {
-    return this.peerId
-  }
+  getSelfId = async () => this.peerId
 
   private network: InMemoryNetwork
 
