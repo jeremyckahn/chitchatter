@@ -3,9 +3,14 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import { PASSPHRASE_WORD_COUNT } from 'core/crypto/passphrase'
 import { progressIndicatorDelay } from 'hooks/useDelayedFlag'
 
-import { PasswordPrompt, unlockFailedMessage } from './PasswordPrompt'
+import {
+  PasswordPrompt,
+  unlockFailedMessage,
+  weakPasswordMessage,
+} from './PasswordPrompt'
 
 const createDeferred = () => {
   let resolve: () => void = () => {}
@@ -60,6 +65,9 @@ describe('PasswordPrompt', () => {
     expect(getPasswordField()).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Go back' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Generate passphrase' })
+    ).toBeDisabled()
 
     await act(async () => {
       deferred.resolve()
@@ -143,6 +151,49 @@ describe('PasswordPrompt', () => {
 
     expect(screen.queryByText(unlockFailedMessage)).not.toBeInTheDocument()
     expect(getPasswordField()).toHaveValue('sunshine42!')
+  })
+
+  test('warns about a weak password but still submits it', async () => {
+    const onPasswordEntered = vi.fn(async () => {})
+
+    renderPrompt(onPasswordEntered)
+
+    await userEvent.type(getPasswordField(), 'sunshine42')
+
+    expect(screen.getByText(weakPasswordMessage)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled()
+
+    await userEvent.keyboard('{Enter}')
+
+    expect(onPasswordEntered).toHaveBeenCalledExactlyOnceWith('sunshine42')
+  })
+
+  test('does not warn about an empty field or a strong password', async () => {
+    renderPrompt(async () => {})
+
+    expect(screen.queryByText(weakPasswordMessage)).not.toBeInTheDocument()
+
+    await userEvent.type(getPasswordField(), 'Xq7#mP2$vL9@wR4!')
+
+    expect(screen.queryByText(weakPasswordMessage)).not.toBeInTheDocument()
+  })
+
+  test('fills the field with a generated passphrase in clear text', async () => {
+    renderPrompt(async () => {})
+
+    await userEvent.type(getPasswordField(), 'sunshine42')
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Generate passphrase' })
+    )
+
+    expect(getPasswordField()).toHaveProperty(
+      'value',
+      expect.stringMatching(
+        new RegExp(`^\\p{L}+(-\\p{L}+){${PASSPHRASE_WORD_COUNT - 1}}$`, 'u')
+      )
+    )
+    expect(getPasswordField()).toHaveAttribute('type', 'text')
+    expect(screen.queryByText(weakPasswordMessage)).not.toBeInTheDocument()
   })
 
   test('shows a notice when one is given', () => {
