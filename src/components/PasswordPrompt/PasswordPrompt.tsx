@@ -22,10 +22,18 @@ import Tooltip from '@mui/material/Tooltip'
 import Visibility from '@mui/icons-material/Visibility'
 import VisibilityOff from '@mui/icons-material/VisibilityOff'
 
+import {
+  generatePassphrase,
+  getPasswordStrength,
+  PasswordStrength,
+} from 'core/crypto/passphrase'
 import { useDelayedFlag } from 'hooks/useDelayedFlag'
 import { QueryParamKeys } from 'models/shell'
 
 export const unlockFailedMessage = "Couldn't unlock the room. Please try again."
+
+export const weakPasswordMessage =
+  "This password looks weak: anyone who sees the room's connection traffic could guess it offline."
 
 interface PasswordPromptProps {
   isOpen: boolean
@@ -110,9 +118,23 @@ export const PasswordPrompt = ({
     setErrorMessage(undefined)
   }
 
+  // A generated passphrase has to reach the other peers out of band, so it is
+  // shown in clear text to make it easy to copy.
+  const handleGeneratePassphraseClick = () => {
+    setPassword(generatePassphrase())
+    setShowPassword(true)
+    setErrorMessage(undefined)
+  }
+
   const handleGoBackClick = () => {
     navigate(-1)
   }
+
+  // Weak passwords are only warned about, never refused: every peer has to
+  // enter the same password, including in rooms that already use a weak one.
+  const isWeakPassword =
+    password.length > 0 &&
+    getPasswordStrength(password) === PasswordStrength.WEAK
 
   const passwordToggleLabel = showPassword ? 'Hide password' : 'Show password'
 
@@ -165,6 +187,18 @@ export const PasswordPrompt = ({
               ),
             }}
           />
+          {isWeakPassword && (
+            <Alert severity="warning" sx={{ mt: 1 }}>
+              {weakPasswordMessage}
+            </Alert>
+          )}
+          <Button
+            onClick={handleGeneratePassphraseClick}
+            disabled={isUnlocking}
+            sx={{ mt: 1 }}
+          >
+            Generate passphrase
+          </Button>
         </DialogContent>
         <DialogActions>
           {!isEmbedded && (
