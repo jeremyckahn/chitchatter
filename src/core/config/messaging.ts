@@ -21,3 +21,15 @@ export const identityVerificationTimeout = 15_000
  * from growing the queue without limit.
  */
 export const heldMessageLimit = 20
+
+/**
+ * How long after a peer connects the messages sent meanwhile are kept for it,
+ * to hand over once it announces itself and is listed. An honest client
+ * announces itself as soon as it connects, so what this has to cover is one
+ * announcement's trip over the data channel, the receiver importing the key
+ * it carries, and the two sides' rooms starting to listen a little apart: well
+ * under a second on a direct connection and a few seconds through a relay or
+ * on a slow device. Ten seconds covers that with room to spare, while a peer
+ * that stays quiet longer is lurking and is handed nothing said while it did.
+ */
+export const lateAnnouncementWindow = 10_000

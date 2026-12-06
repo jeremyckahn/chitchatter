@@ -48,11 +48,13 @@ import {
   attributeOwnBackfill,
   getInlineMediaUris,
   settleAuthorVerification,
+  isSameMessage,
   withoutAuthorVerification,
 } from 'core/chat/transcript'
 import {
   heldMessageLimit,
   identityVerificationTimeout,
+  lateAnnouncementWindow,
   messageTranscriptSizeLimit,
   typingStatusExpiry,
 } from 'core/config/messaging'
@@ -78,6 +80,7 @@ import { getDisplayUsername, getPeerDisplayName } from 'core/names/peerNames'
 import {
   ActionNamespace,
   ActionSender,
+  DataPayload,
   PeerConnectionType,
   PeerHookType,
   PeerTransport,
@@ -99,6 +102,11 @@ export interface ChatRoomOptions {
   transcriptSizeLimit?: number
   /** How long a peer has to answer an identity challenge, in milliseconds. */
   identityVerificationTimeout?: number
+  /**
+   * How long after a peer connects our messages are kept for it until it is
+   * listed, in milliseconds: see {@link ChatRoom.queueForUnlistedPeers}.
+   */
+  lateAnnouncementWindow?: number
 }
 
 export interface SelfState {
@@ -184,6 +192,8 @@ export class ChatRoom extends EventTarget {
 
   private readonly identityVerificationTimeout: number
 
+  private readonly lateAnnouncementWindow: number
+
   private customUsername: string
 
   private messageLog: MessageLog = []
@@ -250,6 +260,21 @@ export class ChatRoom extends EventTarget {
     new Map()
 
   /**
+   * Our own messages sent while a peer was connected but not yet listed, by
+   * peer, oldest first: see {@link queueForUnlistedPeers}.
+   */
+  private messagesForUnlistedPeers: Map<
+    string,
+    Array<UnsentMessage | UnsentInlineMedia>
+  > = new Map()
+
+  /**
+   * When each connected peer that is not listed yet connected, for as long as
+   * our messages are kept for it: see {@link queueForUnlistedPeers}.
+   */
+  private unlistedPeerJoinTimes: Map<string, number> = new Map()
+
+  /**
    * The messages each peer sent while its identity check was running, by the
    * author they were attributed to, so that they take on the verdict once it
    * lands: see {@link settleMessagesAwaitingVerdict}.
@@ -257,6 +282,16 @@ export class ChatRoom extends EventTarget {
   private messagesAwaitingVerdict: Map<
     string,
     { authorId: string; messageIds: Set<string> }
+  > = new Map()
+
+  /**
+   * Exact copies of shown messages that each peer sent while its identity
+   * check was running, so that they vouch for those messages if it passes:
+   * see {@link isShownAlready}.
+   */
+  private copiesAwaitingVerdict: Map<
+    string,
+    Array<ReceivedMessage | ReceivedInlineMedia>
   > = new Map()
 
   /**
@@ -310,6 +345,7 @@ export class ChatRoom extends EventTarget {
     transcriptSizeLimit = messageTranscriptSizeLimit,
     identityVerificationTimeout:
       verificationTimeout = identityVerificationTimeout,
+    lateAnnouncementWindow: announcementWindow = lateAnnouncementWindow,
   }: ChatRoomOptions) {
     super()
 
@@ -323,6 +359,7 @@ export class ChatRoom extends EventTarget {
     this.encryptionService = encryptionService
     this.transcriptSizeLimit = transcriptSizeLimit
     this.identityVerificationTimeout = verificationTimeout
+    this.lateAnnouncementWindow = announcementWindow
 
     this.isPrivate = password !== undefined
     this.targetPeerId = targetPeerId
@@ -453,7 +490,10 @@ export class ChatRoom extends EventTarget {
     }
 
     this.heldMessages.clear()
+    this.messagesForUnlistedPeers.clear()
+    this.unlistedPeerJoinTimes.clear()
     this.messagesAwaitingVerdict.clear()
+    this.copiesAwaitingVerdict.clear()
     this.pendingBackfill = null
 
     if (this.isTyping) {
@@ -566,7 +606,8 @@ export class ChatRoom extends EventTarget {
     this.appendToMessageLog(unsentMessage)
 
     try {
-      await this.senders?.message(unsentMessage, this.sendOptions())
+      this.queueForUnlistedPeers(unsentMessage)
+      await this.sendToRecipients(this.senders?.message, unsentMessage)
       this.markOwnMessageDelivered(unsentMessage.id)
     } catch (error) {
       this.reportError(error, ChatRoomErrorContext.SEND_MESSAGE)
@@ -606,8 +647,9 @@ export class ChatRoom extends EventTarget {
       }
 
       this.appendToMessageLog(unsentInlineMedia)
+      this.queueForUnlistedPeers(unsentInlineMedia)
 
-      await this.senders?.inlineMedia(unsentInlineMedia, this.sendOptions())
+      await this.sendToRecipients(this.senders?.inlineMedia, unsentInlineMedia)
       this.markOwnMessageDelivered(unsentInlineMedia.id)
     } catch (error) {
       this.reportError(error, ChatRoomErrorContext.SEND_INLINE_MEDIA)
@@ -693,10 +735,11 @@ export class ChatRoom extends EventTarget {
     this.setSelfFileOffer({ magnetURI, fileKey }, files)
 
     try {
-      await this.senders?.fileOffer(
-        { magnetURI, fileKey, isAllInlineMedia: isEveryFileInlineMedia(files) },
-        this.sendOptions()
-      )
+      await this.sendToRecipients(this.senders?.fileOffer, {
+        magnetURI,
+        fileKey,
+        isAllInlineMedia: isEveryFileInlineMedia(files),
+      })
     } catch (error) {
       // The torrent exists by now, but nobody was told about it. Left seeding
       // it would still be handed to every future joiner by `greetPeer`, while
@@ -728,7 +771,7 @@ export class ChatRoom extends EventTarget {
     let failure: unknown = null
 
     try {
-      await this.senders?.fileOffer(null, this.sendOptions())
+      await this.sendToRecipients(this.senders?.fileOffer, null)
     } catch (error) {
       failure = error
     }
@@ -835,6 +878,8 @@ export class ChatRoom extends EventTarget {
       authorVerificationState: sender.verificationState,
     }
 
+    if (this.isShownAlready(peerId, received)) return
+
     if (sender.verificationState === PeerVerificationState.VERIFYING) {
       this.awaitVerdict(peerId, received)
     }
@@ -846,6 +891,76 @@ export class ChatRoom extends EventTarget {
     }
 
     this.emit(ChatRoomEvent.MESSAGE_RECEIVED, { message: received, peerId })
+  }
+
+  /**
+   * Whether `message` is already shown, exactly: the same id and author, the
+   * same kind, sent at the same time with the same text or the same files.
+   * Returns false, so that it is shown as any other message, for anything
+   * less than an exact copy.
+   *
+   * A message sent to a peer before it was listed is handed over once it is
+   * (see {@link queueForUnlistedPeers}), and can also be in the history handed
+   * over with it, so the same message can arrive twice. The copy changes
+   * nothing on screen and is not announced. It never replaces what is shown:
+   * a repeated id with other content, from its author or from anyone listed
+   * under the same user id, is a new entry and shown as one.
+   *
+   * The one thing an exact copy can change is the entry's verification. An
+   * entry relayed in a history, or sent while its author was not verified,
+   * says exactly what a verified author has now sent it live as, so it is
+   * shown as verified (see {@link vouchFor}). A copy from a peer whose check
+   * is still running does that if and when the check passes. Nothing else
+   * about the entry changes, and it is never marked down: a copy from a peer
+   * whose check fails leaves it as it was.
+   */
+  private isShownAlready = (
+    peerId: string,
+    message: ReceivedMessage | ReceivedInlineMedia
+  ) => {
+    if (!this.messageLog.some(entry => isSameMessage(entry, message))) {
+      return false
+    }
+
+    if (message.authorVerificationState === PeerVerificationState.VERIFIED) {
+      this.vouchFor([message])
+    } else if (
+      message.authorVerificationState === PeerVerificationState.VERIFYING
+    ) {
+      this.copiesAwaitingVerdict.set(peerId, [
+        ...(this.copiesAwaitingVerdict.get(peerId) ?? []),
+        message,
+      ])
+    }
+
+    return true
+  }
+
+  /**
+   * Shows as verified each entry that is exactly one of `copies`, which a
+   * verified peer sent live. Raises only: an entry already verified is left
+   * alone, and none is ever marked down here.
+   */
+  private vouchFor = (
+    copies: ReadonlyArray<ReceivedMessage | ReceivedInlineMedia>
+  ) => {
+    const isVouchedFor = (entry: Message | InlineMedia) =>
+      isMessageReceived(entry) &&
+      entry.authorVerificationState !== PeerVerificationState.VERIFIED &&
+      copies.some(copy => isSameMessage(entry, copy))
+
+    if (!this.messageLog.some(isVouchedFor)) return
+
+    this.setMessageLog(
+      this.messageLog.map(entry =>
+        isMessageReceived(entry) && isVouchedFor(entry)
+          ? {
+              ...withoutAuthorVerification(entry),
+              authorVerificationState: PeerVerificationState.VERIFIED,
+            }
+          : entry
+      )
+    )
   }
 
   private awaitVerdict = (
@@ -876,6 +991,14 @@ export class ChatRoom extends EventTarget {
     peerId: string,
     verificationState: PeerVerificationState
   ) => {
+    const copies = this.copiesAwaitingVerdict.get(peerId)
+
+    this.copiesAwaitingVerdict.delete(peerId)
+
+    if (copies && verificationState === PeerVerificationState.VERIFIED) {
+      this.vouchFor(copies)
+    }
+
     const awaiting = this.messagesAwaitingVerdict.get(peerId)
 
     if (!awaiting) return
@@ -1492,6 +1615,7 @@ export class ChatRoom extends EventTarget {
 
   private handlePeerJoin = (peerId: string) => {
     this.departedPeerIds.delete(peerId)
+    this.unlistedPeerJoinTimes.set(peerId, this.adapters.clock.now())
     this.emit(ChatRoomEvent.PEER_JOIN, { peerId })
 
     void this.greetPeer(peerId)
@@ -1509,8 +1633,23 @@ export class ChatRoom extends EventTarget {
    *
    * It settles rather than looping: a greeting only provokes a greeting back
    * when the recipient did not already know the sender.
+   *
+   * Only the introduction goes to a peer that has not announced itself. The
+   * history, the file offer and the messages we sent while it was connected
+   * but unlisted (see {@link queueForUnlistedPeers}) wait until it is a
+   * recipient (see {@link isRecipient}), which in a group room means listed.
+   * The trigger that lists a peer runs this again, so whichever of the two
+   * comes second finds the peer listed and hands everything over.
    */
   private greetPeer = async (peerId: string) => {
+    const isOwedRoomContent = this.isRecipient(peerId)
+    // Taken before anything is awaited, so that the two triggers cannot both
+    // hand the same messages over. A failed greeting loses them, as it does
+    // the history: the room carries on either way.
+    const queuedMessages = isOwedRoomContent
+      ? this.takeQueuedMessages(peerId)
+      : []
+
     try {
       // Sent concurrently, so that exporting our public key for the first time
       // does not delay the newcomer's transcript.
@@ -1521,7 +1660,7 @@ export class ChatRoom extends EventTarget {
         // joining with the password should not hand over what was said before.
         // Neither do direct-message rooms, whose history belongs to the two
         // people in it and is already on both sides.
-        this.isPrivate || this.isDirectMessageRoom
+        this.isPrivate || this.isDirectMessageRoom || !isOwedRoomContent
           ? Promise.resolve()
           : this.senders?.transcript(
               this.messageLog
@@ -1530,7 +1669,7 @@ export class ChatRoom extends EventTarget {
               { target: peerId }
             ),
 
-        this.selfFileOffer
+        this.selfFileOffer && isOwedRoomContent
           ? this.senders?.fileOffer(
               {
                 magnetURI: this.selfFileOffer.magnetURI,
@@ -1541,8 +1680,98 @@ export class ChatRoom extends EventTarget {
             )
           : Promise.resolve(),
       ])
+
+      // After the history, so that the history comes first.
+      await this.sendQueuedMessages(peerId, queuedMessages)
     } catch (error) {
       this.reportError(error, ChatRoomErrorContext.GREET_PEER)
+    }
+  }
+
+  /**
+   * Keeps `message` for each peer that connected within the last
+   * {@link lateAnnouncementWindow} and is not a recipient yet, to hand over
+   * once it is listed: see {@link greetPeer}.
+   *
+   * Such a peer is usually an honest one whose announcement has not landed
+   * yet, and the history it is handed on being listed does not cover what it
+   * missed meanwhile: a private room hands over none, and a public room's
+   * newcomer keeps only the first history it is handed, which can be another
+   * peer's from before this message.
+   *
+   * The window is what keeps this from undoing the point of holding content
+   * back. A peer that stays quiet past it is lurking, not slow, and is handed
+   * nothing it heard about while it hid; and one that never announces itself
+   * costs at most a transcript's worth of messages until it leaves or the
+   * window is found to have closed.
+   */
+  private queueForUnlistedPeers = (
+    message: UnsentMessage | UnsentInlineMedia
+  ) => {
+    if (this.isDirectMessageRoom) return
+
+    const recipients = new Set(this.getRecipients())
+
+    for (const peerId of [...this.unlistedPeerJoinTimes.keys()]) {
+      if (recipients.has(peerId)) continue
+
+      if (!this.isWithinAnnouncementWindow(peerId)) {
+        this.forgetUnlistedPeer(peerId)
+
+        continue
+      }
+
+      const queued = this.messagesForUnlistedPeers.get(peerId) ?? []
+
+      this.messagesForUnlistedPeers.set(
+        peerId,
+        [...queued, message].slice(-this.transcriptSizeLimit)
+      )
+    }
+  }
+
+  private isWithinAnnouncementWindow = (peerId: string) => {
+    const joinedAt = this.unlistedPeerJoinTimes.get(peerId)
+
+    return (
+      joinedAt !== undefined &&
+      this.adapters.clock.now() - joinedAt <= this.lateAnnouncementWindow
+    )
+  }
+
+  private forgetUnlistedPeer = (peerId: string) => {
+    this.unlistedPeerJoinTimes.delete(peerId)
+    this.messagesForUnlistedPeers.delete(peerId)
+  }
+
+  /**
+   * What was kept for a peer now listed, or nothing if it was listed only
+   * after the window closed. Either way the peer is no longer kept for.
+   */
+  private takeQueuedMessages = (peerId: string) => {
+    const queued = this.isWithinAnnouncementWindow(peerId)
+      ? (this.messagesForUnlistedPeers.get(peerId) ?? [])
+      : []
+
+    this.forgetUnlistedPeer(peerId)
+
+    return queued
+  }
+
+  /**
+   * Sends `messages` to `peerId` one after another, keeping their order, and
+   * stops if it stops being a recipient on the way: it may have left.
+   */
+  private sendQueuedMessages = async (
+    peerId: string,
+    messages: ReadonlyArray<UnsentMessage | UnsentInlineMedia>
+  ) => {
+    for (const message of messages) {
+      if (!this.isRecipient(peerId)) return
+
+      await ('magnetURI' in message
+        ? this.senders?.inlineMedia(message, { target: peerId })
+        : this.senders?.message(message, { target: peerId }))
     }
   }
 
@@ -1550,6 +1779,8 @@ export class ChatRoom extends EventTarget {
     this.departedPeerIds.add(peerId)
     this.forgetIdentityClaim(peerId)
     this.heldMessages.delete(peerId)
+    this.messagesForUnlistedPeers.delete(peerId)
+    this.unlistedPeerJoinTimes.delete(peerId)
 
     // A sender that leaves before announcing itself never said who it was, so
     // nothing it handed over can be attributed to it.
@@ -1641,10 +1872,11 @@ export class ChatRoom extends EventTarget {
     targetPeerId?: string
   ) => {
     try {
-      await this.senders?.typingStatus(
-        { isTyping },
-        targetPeerId ? { target: targetPeerId } : this.sendOptions()
-      )
+      if (targetPeerId) {
+        await this.senders?.typingStatus({ isTyping }, { target: targetPeerId })
+      } else {
+        await this.sendToRecipients(this.senders?.typingStatus, { isTyping })
+      }
     } catch (error) {
       this.reportError(error, ChatRoomErrorContext.SEND_TYPING_STATUS)
     }
@@ -1679,9 +1911,51 @@ export class ChatRoom extends EventTarget {
   private isFromRoomPeer = (peerId: string) =>
     !this.isDirectMessageRoom || peerId === this.targetPeerId
 
-  /** Scopes an action to one peer in a direct-message room, or broadcasts. */
+  /**
+   * Scopes our announcement to one peer in a direct-message room, or
+   * broadcasts it. Nothing else is broadcast: a peer has to hear who we are
+   * before it can announce itself back and be listed, but everything else
+   * goes only to {@link getRecipients}.
+   */
   private sendOptions = () =>
     this.targetPeerId ? { target: this.targetPeerId } : undefined
+
+  /**
+   * The peers this room sends its content to: the one correspondent of a
+   * direct-message room, or else every peer in the peer list.
+   *
+   * Never every peer on the transport. A peer is listed only once it has
+   * announced itself, so one that never does would otherwise read the room's
+   * messages and file offers while appearing in nobody's peer list. A listed
+   * peer that failed the identity check is still a recipient: the list, with
+   * its verification badge, is what the user sees as the room.
+   */
+  private getRecipients = (): string[] => {
+    if (this.isDirectMessageRoom) {
+      return this.targetPeerId === null ? [] : [this.targetPeerId]
+    }
+
+    return this.peers.map(({ peerId }) => peerId)
+  }
+
+  private isRecipient = (peerId: string) =>
+    this.getRecipients().includes(peerId)
+
+  /**
+   * Sends `data` to each of {@link getRecipients}, one peer at a time: a send
+   * addressed to a list of peers fails as a whole when any of them has left
+   * (see `SendOptions`), and would then miss the peers still here.
+   */
+  private sendToRecipients = async <T extends DataPayload>(
+    send: ActionSender<T> | undefined,
+    data: T
+  ) => {
+    if (!send) return
+
+    await Promise.all(
+      this.getRecipients().map(peerId => send(data, { target: peerId }))
+    )
+  }
 
   private appendToMessageLog = (message: Message | InlineMedia) => {
     this.setMessageLog([...this.messageLog, message])

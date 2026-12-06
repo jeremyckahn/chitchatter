@@ -21,6 +21,7 @@ import {
   settle,
   joinAll,
   failFileOfferSend,
+  waitFor,
 } from 'core/chat/ChatRoom.testHarness'
 
 setUpTestIdentities()
@@ -1101,10 +1102,11 @@ describe('ChatRoom', () => {
 
     it('stops seeding a file the room was never told about', async () => {
       const alice = createClient(network, 0)
+      const bob = createClient(network, 1)
 
       failFileOfferSend(alice.transport)
 
-      await alice.chatRoom.join()
+      await joinAll(alice, bob)
 
       await expect(
         alice.chatRoom.offerFiles([
@@ -1120,20 +1122,27 @@ describe('ChatRoom', () => {
       )
       expect(alice.chatRoom.getSelfFileOfferMagnetUri()).toBeNull()
 
-      const bob = createClient(network, 1)
+      const carol = createClient(network, 2)
 
-      await bob.chatRoom.join()
+      await carol.chatRoom.join()
+      await waitFor(
+        () => alice.chatRoom.getPeers().length === 2,
+        'Alice to list Carol'
+      )
       await settle()
 
       expect(bob.chatRoom.getFileOffers()).toEqual({})
+      expect(carol.chatRoom.getFileOffers()).toEqual({})
     })
 
     it('stops offering locally even when the rescind cannot be announced', async () => {
       const alice = createClient(network, 0)
+      const bob = createClient(network, 1)
 
+      // The one send allowed is the offer to Bob, so the rescind is what fails.
       failFileOfferSend(alice.transport, 1)
 
-      await alice.chatRoom.join()
+      await joinAll(alice, bob)
       await alice.chatRoom.offerFiles([
         { name: 'doc.pdf', type: 'application/pdf', size: 10 },
       ])
@@ -1159,10 +1168,12 @@ describe('ChatRoom', () => {
 
     it('reports once when both the announcement and the rescind fail', async () => {
       const alice = createClient(network, 0)
+      const bob = createClient(network, 1)
 
+      // The one send allowed is the offer to Bob, so the rescind is what fails.
       failFileOfferSend(alice.transport, 1)
 
-      await alice.chatRoom.join()
+      await joinAll(alice, bob)
       await alice.chatRoom.offerFiles([
         { name: 'doc.pdf', type: 'application/pdf', size: 10 },
       ])

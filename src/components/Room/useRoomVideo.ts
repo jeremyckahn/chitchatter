@@ -14,6 +14,11 @@ import {
 import { isRecord } from 'core/lib/type-guards'
 import { usePeerAction } from 'hooks/usePeerAction'
 
+import {
+  useSendToListedPeers,
+  useStreamToListedPeers,
+} from './useListedPeerMedia'
+
 interface UseRoomVideoConfig {
   peerRoom: TrysteroTransport
 }
@@ -27,7 +32,7 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
     string | null
   >(null)
 
-  const { updatePeer, setVideoState } = shellContext
+  const { peerList, updatePeer, setVideoState } = shellContext
 
   const {
     peerVideoStreams,
@@ -76,7 +81,7 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
     })()
   }, [peerRoom, selfVideoStream, setSelfVideoStream])
 
-  const [sendVideoChange] = usePeerAction<VideoState>({
+  const [sendVideoChangeToPeer] = usePeerAction<VideoState>({
     namespace: ActionNamespace.GROUP,
     peerAction: PeerAction.VIDEO_CHANGE,
     peerRoom,
@@ -87,6 +92,15 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
         deletePeerVideo(peerId)
       }
     },
+  })
+
+  const sendVideoChange = useSendToListedPeers(sendVideoChangeToPeer, peerList)
+
+  const stopStreamingToDepartedPeer = useStreamToListedPeers({
+    peerRoom,
+    stream: selfVideoStream,
+    streamType: StreamType.WEBCAM,
+    peerList,
   })
 
   peerRoom.onPeerStream(PeerStreamType.VIDEO, (stream, peerId, metadata) => {
@@ -123,10 +137,6 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
               : true,
           })
 
-          peerRoom.addStream(newSelfStream, {
-            metadata: { type: StreamType.WEBCAM },
-          })
-
           sendVideoChange(VideoState.PLAYING)
           setVideoState(VideoState.PLAYING)
           setSelfVideoStream(newSelfStream)
@@ -135,9 +145,6 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
         if (selfVideoStream) {
           cleanupVideo()
 
-          peerRoom.removeStream(selfVideoStream, {
-            target: peerRoom.getPeers(),
-          })
           sendVideoChange(VideoState.STOPPED)
           setVideoState(VideoState.STOPPED)
           setSelfVideoStream(null)
@@ -146,7 +153,6 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
     })()
   }, [
     isCameraEnabled,
-    peerRoom,
     selfVideoStream,
     selectedVideoDeviceId,
     sendVideoChange,
@@ -188,8 +194,6 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
       selfVideoStream.removeTrack(videoTrack)
     }
 
-    peerRoom.removeStream(selfVideoStream, { target: peerRoom.getPeers() })
-
     const newSelfStream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
@@ -197,7 +201,6 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
       },
     })
 
-    peerRoom.addStream(newSelfStream, { metadata: { type: StreamType.WEBCAM } })
     setSelfVideoStream(newSelfStream)
   }
 
@@ -208,26 +211,10 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
     setPeerVideoStreams(newPeerVideos)
   }
 
-  const handleVideoForNewPeer = (peerId: string) => {
-    if (selfVideoStream) {
-      peerRoom.addStream(selfVideoStream, {
-        target: peerId,
-        metadata: { type: StreamType.WEBCAM },
-      })
-    }
-  }
-
   const handleVideoForLeavingPeer = (peerId: string) => {
-    if (selfVideoStream) {
-      peerRoom.removeStream(selfVideoStream, { target: peerId })
-    }
-
+    stopStreamingToDepartedPeer(peerId)
     deletePeerVideo(peerId)
   }
-
-  peerRoom.onPeerJoin(PeerHookType.VIDEO, (peerId: string) => {
-    handleVideoForNewPeer(peerId)
-  })
 
   peerRoom.onPeerLeave(PeerHookType.VIDEO, (peerId: string) => {
     handleVideoForLeavingPeer(peerId)

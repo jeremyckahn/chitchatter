@@ -419,5 +419,29 @@ describe('TrysteroTransport', () => {
         undefined
       )
     })
+
+    it('reports when a queued add has run, whether or not it succeeded', async () => {
+      vi.useFakeTimers()
+      const { transport, trysteroRoom } = createTransport()
+      const settled: string[] = []
+
+      trysteroRoom.room.addStream.mockRejectedValueOnce(
+        Object.assign(new Error('no active peer'), { kind: 'disconnected' })
+      )
+
+      void transport.addStream(camera).then(() => settled.push('camera'))
+      void transport
+        .addStream(microphone)
+        .then(() => settled.push('microphone'))
+      await vi.advanceTimersByTimeAsync(0)
+
+      // The microphone waits its turn behind the camera.
+      expect(settled).toEqual(['camera'])
+      expect(trysteroRoom.room.addStream).toHaveBeenCalledTimes(1)
+
+      await vi.runAllTimersAsync()
+
+      expect(settled).toEqual(['camera', 'microphone'])
+    })
   })
 })

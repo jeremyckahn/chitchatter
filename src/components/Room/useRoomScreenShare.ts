@@ -20,6 +20,10 @@ import {
 import { usePeerAction } from 'hooks/usePeerAction'
 
 import { createPeerAudio, releasePeerAudio } from './peerAudio'
+import {
+  useSendToListedPeers,
+  useStreamToListedPeers,
+} from './useListedPeerMedia'
 
 interface UseRoomScreenShareConfig {
   peerRoom: TrysteroTransport
@@ -31,6 +35,7 @@ export function useRoomScreenShare({ peerRoom }: UseRoomScreenShareConfig) {
   const [isSharingScreen, setIsSharingScreen] = useState(false)
 
   const {
+    peerList,
     updatePeer,
     setScreenState,
     setAudioChannelState,
@@ -44,7 +49,7 @@ export function useRoomScreenShare({ peerRoom }: UseRoomScreenShareConfig) {
     setSelfScreenStream,
   } = roomContext
 
-  const [sendScreenShare] = usePeerAction<ScreenShareState>({
+  const [sendScreenShareToPeer] = usePeerAction<ScreenShareState>({
     namespace: ActionNamespace.GROUP,
     peerAction: PeerAction.SCREEN_SHARE,
     peerRoom,
@@ -55,6 +60,15 @@ export function useRoomScreenShare({ peerRoom }: UseRoomScreenShareConfig) {
         deletePeerScreen(peerId)
       }
     },
+  })
+
+  const sendScreenShare = useSendToListedPeers(sendScreenShareToPeer, peerList)
+
+  const stopStreamingToDepartedPeer = useStreamToListedPeers({
+    peerRoom,
+    stream: selfScreenStream,
+    streamType: StreamType.SCREEN_SHARE,
+    peerList,
   })
 
   peerRoom.onPeerStream(PeerStreamType.SCREEN, (stream, peerId, metadata) => {
@@ -119,10 +133,6 @@ export function useRoomScreenShare({ peerRoom }: UseRoomScreenShareConfig) {
       video: true,
     })
 
-    peerRoom.addStream(displayMedia, {
-      metadata: { type: StreamType.SCREEN_SHARE },
-    })
-
     setSelfScreenStream(displayMedia)
     sendScreenShare(ScreenShareState.SHARING)
     setScreenState(ScreenShareState.SHARING)
@@ -133,7 +143,6 @@ export function useRoomScreenShare({ peerRoom }: UseRoomScreenShareConfig) {
     if (!selfScreenStream) return
 
     cleanupScreenStream()
-    peerRoom.removeStream(selfScreenStream, { target: peerRoom.getPeers() })
     sendScreenShare(ScreenShareState.NOT_SHARING)
     setScreenState(ScreenShareState.NOT_SHARING)
     setSelfScreenStream(null)
@@ -185,26 +194,10 @@ export function useRoomScreenShare({ peerRoom }: UseRoomScreenShareConfig) {
     })
   }
 
-  const handleScreenForNewPeer = (peerId: string) => {
-    if (selfScreenStream) {
-      peerRoom.addStream(selfScreenStream, {
-        target: peerId,
-        metadata: { type: StreamType.SCREEN_SHARE },
-      })
-    }
-  }
-
   const handleScreenForLeavingPeer = (peerId: string) => {
-    if (selfScreenStream) {
-      peerRoom.removeStream(selfScreenStream, { target: peerId })
-    }
-
+    stopStreamingToDepartedPeer(peerId)
     deletePeerScreen(peerId)
   }
-
-  peerRoom.onPeerJoin(PeerHookType.SCREEN, (peerId: string) => {
-    handleScreenForNewPeer(peerId)
-  })
 
   peerRoom.onPeerLeave(PeerHookType.SCREEN, (peerId: string) => {
     handleScreenForLeavingPeer(peerId)

@@ -137,3 +137,26 @@ export const withoutAuthorVerification = ({
 }: ReceivedMessage | ReceivedInlineMedia):
   | ReceivedMessage
   | ReceivedInlineMedia => entry
+
+/**
+ * Whether `a` and `b` are exactly the same message: the same id and author,
+ * the same kind, sent at the same time with the same text or the same files.
+ * What a client concluded about the author, and when it received the entry,
+ * do not count.
+ */
+export const isSameMessage = (
+  a: Message | InlineMedia,
+  b: Message | InlineMedia
+): boolean => {
+  if (a.id !== b.id || a.authorId !== b.authorId || a.timeSent !== b.timeSent) {
+    return false
+  }
+
+  if (isInlineMedia(a)) {
+    return (
+      isInlineMedia(b) && a.magnetURI === b.magnetURI && a.fileKey === b.fileKey
+    )
+  }
+
+  return !isInlineMedia(b) && a.text === b.text
+}

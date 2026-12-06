@@ -12,11 +12,7 @@ import {
   createInMemoryNetwork,
   InMemoryTransport,
 } from 'core/transport/InMemoryTransport'
-import {
-  ActionNamespace,
-  DataPayload,
-  PeerHookType,
-} from 'core/transport/types'
+import { ActionNamespace, DataPayload } from 'core/transport/types'
 import { itemAt } from 'test-utils/itemAt'
 import {
   setUpTestIdentities,
@@ -466,21 +462,19 @@ describe('ChatRoom', () => {
       await bob.chatRoom.leave()
       bob.transport.leaveRoom()
 
-      const newcomer = new InMemoryTransport(network, 'peer-5')
-      const transcripts: unknown[] = []
-      const [, onTranscript] = newcomer.makeAction<DataPayload>(
-        PeerAction.MESSAGE_TRANSCRIPT,
-        ActionNamespace.GROUP
-      )
+      // History is handed over once the newcomer has announced itself.
+      const newcomer = createRawPeer(network, 'peer-5')
 
-      onTranscript(transcript => {
-        transcripts.push(transcript)
-      })
-      newcomer.onPeerJoin(PeerHookType.NEW_PEER, () => {})
+      await announceAs(newcomer, 2)
 
-      await waitFor(() => transcripts.length === 1, 'the backfill to arrive')
+      const transcripts = () =>
+        newcomer.contentReceived.filter(
+          ({ peerAction }) => peerAction === PeerAction.MESSAGE_TRANSCRIPT
+        )
 
-      expect(transcripts[0]).toEqual([
+      await waitFor(() => transcripts().length === 1, 'the backfill to arrive')
+
+      expect(itemAt(transcripts(), 0).data).toEqual([
         expect.not.objectContaining({
           authorVerificationState: expect.anything(),
         }),

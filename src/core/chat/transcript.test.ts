@@ -4,6 +4,7 @@ import {
   applyTranscriptLimit,
   attributeOwnBackfill,
   getInlineMediaUris,
+  isSameMessage,
   settleAuthorVerification,
   withoutAuthorVerification,
 } from 'core/chat/transcript'
@@ -233,5 +234,46 @@ describe('attributeOwnBackfill', () => {
 
     expect(messageLog).toEqual([live])
     expect(attributed).toEqual([])
+  })
+})
+
+describe('isSameMessage', () => {
+  const received = (entry: Message): ReceivedMessage => ({
+    ...entry,
+    timeReceived: 5,
+    authorVerificationState: PeerVerificationState.VERIFIED,
+  })
+
+  it('matches an exact copy, whatever was concluded about its author', () => {
+    expect(isSameMessage(message('a'), received(message('a')))).toBe(true)
+    expect(isSameMessage(media('a', 'magnet:a'), media('a', 'magnet:a'))).toBe(
+      true
+    )
+  })
+
+  it('does not match a repeated id with other content', () => {
+    expect(isSameMessage(message('a'), { ...message('a'), text: 'b' })).toBe(
+      false
+    )
+    expect(isSameMessage(message('a'), { ...message('a'), timeSent: 1 })).toBe(
+      false
+    )
+    expect(isSameMessage(media('a', 'magnet:a'), media('a', 'magnet:b'))).toBe(
+      false
+    )
+    expect(
+      isSameMessage(media('a', 'magnet:a'), {
+        ...media('a', 'magnet:a'),
+        fileKey: 'B'.repeat(43),
+      })
+    ).toBe(false)
+  })
+
+  it('does not match another author or another kind', () => {
+    expect(
+      isSameMessage(message('a'), { ...message('a'), authorId: 'other' })
+    ).toBe(false)
+    expect(isSameMessage(message('a'), media('a', 'magnet:a'))).toBe(false)
+    expect(isSameMessage(media('a', 'magnet:a'), message('a'))).toBe(false)
   })
 })

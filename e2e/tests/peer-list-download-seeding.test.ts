@@ -97,6 +97,9 @@ test.describe('A file downloaded from the peer list', () => {
 
     observers.push(observer)
 
+    // The room hands its file offers only to the peers it lists.
+    await observer.announceSelf()
+
     // Connected to both before anything is shared, so that reading the offer
     // does not depend on how fast a late joiner is greeted.
     await expect

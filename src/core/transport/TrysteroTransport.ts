@@ -69,12 +69,13 @@ export class TrysteroTransport implements PeerTransport {
   /**
    * Which peers each join-hook type has already been told about.
    *
-   * Handlers register after the room is joined — `ChatRoom` in `join()`, the
-   * media hooks during render — so each one has to be given the peers that
-   * connected before it existed. Recording what a hook type has already seen is
-   * what keeps a re-registration from re-announcing them: the media hooks
-   * re-register on every render, and re-announcing a peer there re-queues its
-   * media streams.
+   * Handlers register after the room is joined (`ChatRoom` registers its own
+   * in `join()`), so each one has to be given the peers that connected before
+   * it existed. Recording what a hook type has already seen is what keeps a
+   * handler that registers again from being told about the same peers twice.
+   * The media hooks register none: they follow the peer list, not the
+   * transport's peers, so as not to send media to a peer that has not
+   * announced itself.
    */
   private announcedJoins: Map<PeerHookType, Set<string>> = new Map()
 
@@ -186,10 +187,10 @@ export class TrysteroTransport implements PeerTransport {
     this.peerJoinHandlers.set(peerHookType, fn)
 
     // The room is joined in this class's constructor, but handlers register
-    // later — ChatRoom registers its own in join(), and the media hooks later
-    // still. Without this replay a peer that connects in between fires into an
-    // empty handler map and is never announced to anyone, which costs the peer
-    // its metadata exchange and the newcomer its transcript backfill.
+    // later: ChatRoom registers its own in join(). Without this replay a peer
+    // that connects in between fires into an empty handler map and is never
+    // announced to anyone, which costs the peer its metadata exchange and the
+    // newcomer its transcript backfill.
     for (const peerId of alreadyConnected) {
       if (this.announcedJoins.get(peerHookType)?.has(peerId)) continue
 
@@ -358,17 +359,30 @@ export class TrysteroTransport implements PeerTransport {
     return shared
   }
 
-  addStream = (stream: MediaStream, options?: AddMediaOptions): void => {
-    // New streams need to be added as a delayed queue to prevent race
-    // conditions on the receiver's end where streams and their metadata get
-    // mixed up.
-    this.streamQueue.push(
-      () => this.addStreamToConnectedPeers(stream, options),
-      () => sleep(streamQueueAddDelay)
-    )
+  /**
+   * Queues `stream` to be added for its targets. The returned promise settles,
+   * never rejecting, once the add has run: the targets were fixed when it was
+   * queued, so a caller whose idea of them has changed meanwhile can take the
+   * stream back from the peers it no longer wants to have it.
+   */
+  addStream = (stream: MediaStream, options?: AddMediaOptions): Promise<void> =>
+    new Promise(resolve => {
+      // New streams need to be added as a delayed queue to prevent race
+      // conditions on the receiver's end where streams and their metadata get
+      // mixed up.
+      this.streamQueue.push(
+        async () => {
+          try {
+            await this.addStreamToConnectedPeers(stream, options)
+          } finally {
+            resolve()
+          }
+        },
+        () => sleep(streamQueueAddDelay)
+      )
 
-    void this.processPendingStreams()
-  }
+      void this.processPendingStreams()
+    })
 
   /**
    * Adds `stream` for the peers still connected. Trystero rejects when a peer
