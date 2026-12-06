@@ -1,12 +1,13 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import type { FileTransfer } from 'secure-file-transfer'
+
+import { DownloadOrigin, FileTransferAdapter } from 'core/adapters/types'
 
 import {
   InlineMediaDownloadState,
   useInlineMediaDownload,
 } from './useInlineMediaDownload'
 
-type Download = FileTransfer['download']
+type Download = FileTransferAdapter['download']
 
 const file = {
   magnetURI: `magnet:?xt=urn:btih:${'e'.repeat(40)}`,
@@ -26,7 +27,9 @@ const deferred = () => {
   return { promise, resolve, reject }
 }
 
-const transferWith = (download: Download): Pick<FileTransfer, 'download'> => ({
+const transferWith = (
+  download: Download
+): Pick<FileTransferAdapter, 'download'> => ({
   download: vi.fn(download),
 })
 
@@ -37,7 +40,11 @@ describe('useInlineMediaDownload', () => {
     renderHook(() => useInlineMediaDownload(transfer, file))
 
     expect(transfer.download).toHaveBeenCalledOnce()
-    expect(transfer.download).toHaveBeenCalledWith(file.magnetURI, file.fileKey)
+    expect(transfer.download).toHaveBeenCalledWith(
+      file.magnetURI,
+      file.fileKey,
+      { origin: DownloadOrigin.INLINE_MEDIA }
+    )
   })
 
   test('renders once on mount rather than resetting a state it already has', () => {

@@ -41,10 +41,12 @@ export const createMemoryStorage = (): StorageAdapter => {
 /** Accepts offers and forgets them, so callers can run without a torrent stack. */
 export const noopFileTransfer: FileTransferAdapter = {
   offer: async () => '',
+  download: async () => [],
   rescind: async () => {},
   rescindAll: async () => {},
   isOffering: () => false,
   isOriginated: () => false,
+  getDownloadOrigin: () => undefined,
   trackInlineMedia: () => {},
   untrackInlineMedia: () => {},
   isInlineMedia: () => false,

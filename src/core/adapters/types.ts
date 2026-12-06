@@ -34,6 +34,32 @@ export interface StorageAdapter {
   removeItem: (key: string) => Promise<void>
 }
 
+/** Why this client started downloading a torrent. */
+export enum DownloadOrigin {
+  FILE_OFFER = 'FILE_OFFER',
+  INLINE_MEDIA = 'INLINE_MEDIA',
+}
+
+/**
+ * The minimal shape of a downloaded file that the save and inline-media
+ * preview paths consume. `WebTorrent.TorrentFile` satisfies it structurally so
+ * `src/core` stays independent of WebTorrent and `secure-file-transfer`.
+ */
+export interface DownloadedFile {
+  readonly name: string
+  readonly length: number
+  createReadStream: () => AsyncIterable<Uint8Array | string>
+  getBlob: (
+    callback: (err: string | Error | undefined, blob?: Blob) => void
+  ) => void
+}
+
+export interface DownloadOptions {
+  origin: DownloadOrigin
+  doSave?: boolean
+  onProgress?: (progress: number) => void
+}
+
 /**
  * Encrypted file transfer. The web app backs this with WebTorrent via
  * secure-file-transfer; a host that cannot seed torrents supplies the no-op
@@ -46,6 +72,18 @@ export interface FileTransferAdapter {
    * the adapter only uses it.
    */
   offer: (files: readonly FileHandle[], fileKey: string) => Promise<string>
+  /**
+   * Downloads and decrypts `magnetURI` using `fileKey`, recording
+   * `options.origin` when the download starts if no origin has been recorded
+   * for this torrent yet. Keeping the first origin recorded lets the core tell
+   * whether a torrent entered this client through a file offer or an
+   * inline-media entry.
+   */
+  download: (
+    magnetURI: string,
+    fileKey: string,
+    options: DownloadOptions
+  ) => Promise<readonly DownloadedFile[]>
   rescind: (magnetURI: string) => Promise<void>
   rescindAll: () => Promise<void>
   isOffering: (magnetURI: string) => boolean
@@ -60,16 +98,22 @@ export interface FileTransferAdapter {
    */
   isOriginated: (magnetURI: string) => boolean
   /**
+   * The first {@link DownloadOrigin} recorded when this client started
+   * downloading `magnetURI`, or `undefined` if it has not downloaded it (or
+   * has since rescinded it).
+   */
+  getDownloadOrigin: (magnetURI: string) => DownloadOrigin | undefined
+  /**
    * Records that `magnetURI` is inline media in one more room's transcript,
    * and {@link untrackInlineMedia} releases that room's claim once it has left
    * the transcript. A room calls each once per magnet, however many entries
    * show it.
    *
    * Inline media is meant to outlive its sender: every peer that received it
-   * keeps seeding it for as long as it is in the transcript. Each room only
-   * sees its own transcript, but they share this adapter, so the record lives
-   * here for a room to know that a magnet is inline media in a room it cannot
-   * see. It is counted per room, so one room letting go does not erase a
+   * keeps seeding it for as long as it is in a transcript. Each room only sees
+   * its own transcript, but they share this adapter, so the record lives here
+   * for eviction in one room to know whether another room still shows the
+   * magnet. It is counted per room, so one room letting go does not erase a
    * magnet another still shows. {@link rescindAll} forgets every magnet;
    * {@link rescind} leaves the counts to the rooms that hold them, and an
    * untrack of a magnet already forgotten does nothing.

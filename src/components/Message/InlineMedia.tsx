@@ -5,9 +5,9 @@ import CircularProgress from '@mui/material/CircularProgress'
 import Dialog from '@mui/material/Dialog'
 import IconButton from '@mui/material/IconButton'
 import Typography from '@mui/material/Typography'
-import { useEffect, useState } from 'react'
-import { TorrentFile } from 'webtorrent'
+import { useEffect, useMemo, useState } from 'react'
 
+import { createWebFileTransfer } from 'adapters/web'
 import { useRoomFileTransfer } from 'contexts/RoomFileTransferContext'
 import { FileReference } from 'core/models/chat'
 
@@ -91,7 +91,7 @@ export const getInlineMediaMimeType = (
 const maxInlineMediaBytes = 200 * 1000 * 1000
 
 const useBlobUrl = (
-  file: Pick<TorrentFile, 'getBlob'>,
+  file: Pick<InlineMediaFile, 'getBlob'>,
   mimeType: InlineMediaMimeType | undefined
 ) => {
   const [url, setUrl] = useState<string>()
@@ -213,7 +213,11 @@ export const InlineFile = ({ file }: InlineFileProps) => {
 }
 
 export const InlineMedia = ({ magnetURI, fileKey }: InlineMediaProps) => {
-  const { fileTransfer } = useRoomFileTransfer()
+  const fileTransferService = useRoomFileTransfer()
+  const fileTransfer = useMemo(
+    () => createWebFileTransfer(fileTransferService),
+    [fileTransferService]
+  )
 
   return (
     <InlineMediaView

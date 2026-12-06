@@ -2,6 +2,8 @@ import type localforage from 'localforage'
 import { v4 as uuid } from 'uuid'
 
 import {
+  DownloadOptions,
+  DownloadOrigin,
   FileTransferAdapter,
   IdAdapter,
   LoggerAdapter,
@@ -57,7 +59,7 @@ export const createWebStorage = (
 export interface FileTransferSource {
   fileTransfer: Pick<
     FileTransfer,
-    'offer' | 'rescind' | 'rescindAll' | 'isOffering'
+    'offer' | 'download' | 'rescind' | 'rescindAll' | 'isOffering'
   >
 }
 
@@ -65,12 +67,18 @@ interface SharedMagnetRecord {
   /** Torrents this client started with `offer`, keyed by canonical magnet key. */
   originated: Set<string>
   /**
+   * First reason this client started downloading each torrent, keyed by
+   * canonical magnet key. Kept as the first reason recorded so a forged claim
+   * arriving later cannot reclassify an existing torrent.
+   */
+  downloadOrigins: Map<string, DownloadOrigin>
+  /**
    * Magnets that are inline media in some room's transcript, keyed by
    * canonical magnet key, with how many rooms show each. A magnet is forgotten
    * only once the last of them lets go.
    */
   inlineMedia: Map<string, number>
-  /** Latest raw magnet URI handed to `fileTransfer.offer` per canonical magnet key. */
+  /** Latest raw magnet URI handed to `fileTransfer.offer` or `download` per canonical magnet key. */
   rawByKey: Map<string, string>
 }
 
@@ -91,6 +99,7 @@ const getSharedMagnetRecord = (source: FileTransferSource) => {
 
   const created: SharedMagnetRecord = {
     originated: new Set(),
+    downloadOrigins: new Map(),
     inlineMedia: new Map(),
     rawByKey: new Map(),
   }
@@ -111,7 +120,7 @@ export const createWebFileTransfer = (
   fileTransferService: FileTransferSource
 ): FileTransferAdapter => {
   const { fileTransfer } = fileTransferService
-  const { originated, inlineMedia, rawByKey } =
+  const { originated, downloadOrigins, inlineMedia, rawByKey } =
     getSharedMagnetRecord(fileTransferService)
 
   const resolveRawMagnet = (magnetURI: string) => {
@@ -135,6 +144,30 @@ export const createWebFileTransfer = (
 
       return magnetURI
     },
+    download: async (
+      magnetURI: string,
+      fileKey: string,
+      { origin, doSave, onProgress }: DownloadOptions
+    ) => {
+      const key = getMagnetKey(magnetURI)
+
+      if (!downloadOrigins.has(key)) {
+        downloadOrigins.set(key, origin)
+      }
+
+      if (!rawByKey.has(key)) {
+        rawByKey.set(key, magnetURI)
+      }
+
+      const downloadOpts =
+        doSave === undefined && onProgress === undefined
+          ? undefined
+          : { doSave, onProgress }
+
+      return downloadOpts
+        ? fileTransfer.download(magnetURI, fileKey, downloadOpts)
+        : fileTransfer.download(magnetURI, fileKey)
+    },
     rescind: async (magnetURI: string) => {
       const target = resolveRawMagnet(magnetURI)
       const key = getMagnetKey(magnetURI)
@@ -142,12 +175,14 @@ export const createWebFileTransfer = (
       // The inline-media count is left alone: it belongs to the rooms that
       // show the magnet, and each releases its own claim when it stops.
       originated.delete(key)
+      downloadOrigins.delete(key)
       rawByKey.delete(key)
 
       await fileTransfer.rescind(target)
     },
     rescindAll: async () => {
       originated.clear()
+      downloadOrigins.clear()
       inlineMedia.clear()
       rawByKey.clear()
 
@@ -157,6 +192,8 @@ export const createWebFileTransfer = (
       fileTransfer.isOffering(resolveRawMagnet(magnetURI)),
     isOriginated: (magnetURI: string) =>
       originated.has(getMagnetKey(magnetURI)),
+    getDownloadOrigin: (magnetURI: string) =>
+      downloadOrigins.get(getMagnetKey(magnetURI)),
     trackInlineMedia: (magnetURI: string) => {
       const key = getMagnetKey(magnetURI)
 

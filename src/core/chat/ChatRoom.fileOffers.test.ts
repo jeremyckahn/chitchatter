@@ -1,8 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { DownloadOrigin } from 'core/adapters/types'
 import { ChatRoomErrorContext, ChatRoomEvent } from 'core/chat/events'
 import { PeerAction } from 'core/models/network'
-import { FileOfferMetadata, isFileKey, isInlineMedia } from 'core/models/chat'
+import {
+  FileOfferMetadata,
+  isFileKey,
+  isInlineMedia,
+  UnsentInlineMedia,
+} from 'core/models/chat'
 import {
   createInMemoryNetwork,
   InMemoryTransport,
@@ -11,6 +17,7 @@ import { ActionNamespace, DataPayload } from 'core/transport/types'
 import { itemAt } from 'test-utils/itemAt'
 import {
   setUpTestIdentities,
+  userIds,
   roomId,
   peerFileKey,
   magnetFor,
@@ -343,6 +350,13 @@ describe('ChatRoom', () => {
         ])
         await settle()
 
+        // Bob renders the inline media entry, downloading it as inline media.
+        await bob.fileTransfer.download(
+          magnetFor('peer-0'),
+          offeredKey(alice),
+          { origin: DownloadOrigin.INLINE_MEDIA }
+        )
+
         const mallory = await createForger(2)
 
         await mallory.offer(magnetFor('peer-0'), false)
@@ -423,13 +437,19 @@ describe('ChatRoom', () => {
           await malloryToAlice.join()
 
           // Mallory sends Alice an image in the DM. Alice downloads and seeds
-          // it, so it persists for her even if Mallory leaves; the mock reports
-          // every magnet as being offered. The magnet is in the DM transcript
-          // only: the group room has never heard of it.
+          // it as inline media, so it persists for her even if Mallory leaves.
+          // The magnet is in the DM transcript only: the group room has never
+          // heard of it.
           await malloryToAlice.sendInlineMedia([
             { name: 'a.png', type: 'image/png', size: 1 },
           ])
           await settle()
+
+          await alice.fileTransfer.download(
+            magnetFor('peer-2'),
+            offeredKey(mallory),
+            { origin: DownloadOrigin.INLINE_MEDIA }
+          )
 
           expect(aliceToMallory.getMessageLog()).toHaveLength(1)
           expect(alice.chatRoom.getMessageLog()).toHaveLength(0)
@@ -615,10 +635,16 @@ describe('ChatRoom', () => {
           await joinAll(alice, bob)
 
           // One magnet per peer in the mock, so the offer and the transcript
-          // entry are the same torrent.
+          // entry are the same torrent. Alice downloads it as inline media.
           await bob.chatRoom.offerFiles([image])
           await bob.chatRoom.sendInlineMedia([image])
           await settle()
+
+          await alice.fileTransfer.download(
+            magnetFor('peer-1'),
+            offeredKey(bob, 1),
+            { origin: DownloadOrigin.INLINE_MEDIA }
+          )
 
           bob.transport.leaveRoom()
           await settle()
@@ -908,6 +934,12 @@ describe('ChatRoom', () => {
           ])
           await settle()
 
+          await bob.fileTransfer.download(
+            magnetFor('peer-0'),
+            offeredKey(alice),
+            { origin: DownloadOrigin.INLINE_MEDIA }
+          )
+
           expect(bob.chatRoom.getMessageLog()).toHaveLength(1)
 
           // Alice offers the magnet her image was posted under, unflagged, and
@@ -949,6 +981,10 @@ describe('ChatRoom', () => {
           const offered = magnetFor('peer-0')
           const alternate = alternateMagnetFor('peer-0')
 
+          await bob.fileTransfer.download(offered, offeredKey(alice), {
+            origin: DownloadOrigin.INLINE_MEDIA,
+          })
+
           const [send] = alice.transport.makeAction<FileOfferMetadata | null>(
             PeerAction.FILE_OFFER,
             ActionNamespace.GROUP
@@ -986,6 +1022,12 @@ describe('ChatRoom', () => {
             { name: 'a.png', type: 'image/png', size: 1 },
           ])
           await settle()
+
+          await alice.fileTransfer.download(
+            magnetFor('peer-2'),
+            offeredKey(mallory),
+            { origin: DownloadOrigin.INLINE_MEDIA }
+          )
 
           expect(aliceToMallory.getMessageLog()).toHaveLength(1)
           expect(alice.chatRoom.getMessageLog()).toHaveLength(0)
@@ -1217,6 +1259,161 @@ describe('ChatRoom', () => {
       expect(onError).toHaveBeenCalledTimes(1)
       expect(itemAt(onError.mock.calls, 0)[0]).toMatchObject({
         context: ChatRoomErrorContext.STOP_SEEDING,
+      })
+    })
+
+    // Regression tests for https://github.com/jeremyckahn/chitchatter/issues/685:
+    // a peer forging an inline-media entry naming another peer's offered file
+    // must not pin that torrent once the receiver downloaded it as a file offer.
+    describe('a forged inline-media entry naming another peer’s file offer', () => {
+      const document = { name: 'doc.pdf', type: 'application/pdf', size: 10 }
+
+      const sendForgedInlineMedia = async (
+        mallory: ReturnType<typeof createClient>,
+        magnetURI: string,
+        namespace: ActionNamespace = ActionNamespace.GROUP,
+        target?: string
+      ) => {
+        const [sendMedia] = mallory.transport.makeAction<UnsentInlineMedia>(
+          PeerAction.MEDIA_MESSAGE,
+          namespace
+        )
+
+        await sendMedia(
+          {
+            id: `forged-${magnetURI}`,
+            authorId: userIds[2],
+            magnetURI,
+            fileKey: peerFileKey,
+            timeSent: 1_000,
+          },
+          target ? { target } : undefined
+        )
+        await settle()
+      }
+
+      it('stops seeding when the forged entry arrives after the offer download', async () => {
+        const alice = createClient(network, 0)
+        const bob = createClient(network, 1)
+        const mallory = createClient(network, 2)
+
+        await joinAll(alice, bob, mallory)
+
+        await alice.chatRoom.offerFiles([document])
+        await settle()
+
+        const offerMagnet = magnetFor('peer-0')
+        const offerKey = offeredKey(alice)
+
+        // Bob downloads Alice's file offer first.
+        await bob.fileTransfer.download(offerMagnet, offerKey, {
+          origin: DownloadOrigin.FILE_OFFER,
+        })
+
+        // Mallory forges an inline-media entry naming Alice's offered magnet,
+        // and Bob's inline renderer tries to download it too.
+        await sendForgedInlineMedia(mallory, offerMagnet)
+        await bob.fileTransfer.download(offerMagnet, peerFileKey, {
+          origin: DownloadOrigin.INLINE_MEDIA,
+        })
+
+        expect(bob.chatRoom.getMessageLog().filter(isInlineMedia)).toHaveLength(
+          1
+        )
+
+        // Alice withdraws her offer: Bob stops seeding because the first
+        // download origin was FILE_OFFER.
+        await alice.chatRoom.rescindFileOffer()
+        await settle()
+
+        expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(offerMagnet)
+      })
+
+      it('keeps seeding until eviction when the forged entry arrives before the offer download', async () => {
+        const alice = createClient(network, 0)
+        const bob = createClient(network, 1, { transcriptSizeLimit: 2 })
+        const mallory = createClient(network, 2)
+
+        await joinAll(alice, bob, mallory)
+
+        await alice.chatRoom.offerFiles([document])
+        await settle()
+
+        const offerMagnet = magnetFor('peer-0')
+        const offerKey = offeredKey(alice)
+
+        // Mallory's forged entry arrives and renders before Bob downloads the
+        // offer, so Bob's client fetches the torrent as inline media first.
+        await sendForgedInlineMedia(mallory, offerMagnet)
+        await bob.fileTransfer.download(offerMagnet, peerFileKey, {
+          origin: DownloadOrigin.INLINE_MEDIA,
+        })
+
+        // Later Bob also clicks download on Alice's offer: the first recorded
+        // origin stays INLINE_MEDIA.
+        await bob.fileTransfer.download(offerMagnet, offerKey, {
+          origin: DownloadOrigin.FILE_OFFER,
+        })
+
+        // Alice withdrawing does not drop what Bob fetched as inline media.
+        await alice.chatRoom.rescindFileOffer()
+        await settle()
+
+        expect(bob.fileTransfer.rescind).not.toHaveBeenCalled()
+
+        // Once the forged entry scrolls out of Bob's transcript, seeding stops.
+        await bob.chatRoom.sendMessage('one')
+        await bob.chatRoom.sendMessage('two')
+        await settle()
+
+        expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(offerMagnet)
+      })
+
+      it('stops seeding when the forged entry arrives in a direct message while the offer is in the group room', async () => {
+        const alice = createClient(network, 0)
+        const bob = createClient(network, 1)
+        const mallory = createClient(network, 2)
+        const bobToMallory = createDirectMessageRoom(bob, 1, 'peer-2')
+        const malloryToBob = createDirectMessageRoom(mallory, 2, 'peer-1')
+
+        await joinAll(alice, bob, mallory)
+        await bobToMallory.join()
+        await malloryToBob.join()
+
+        await alice.chatRoom.offerFiles([document])
+        await settle()
+
+        const offerMagnet = magnetFor('peer-0')
+        const offerKey = offeredKey(alice)
+
+        // Bob downloads Alice's group offer.
+        await bob.fileTransfer.download(offerMagnet, offerKey, {
+          origin: DownloadOrigin.FILE_OFFER,
+        })
+
+        // Mallory sends a forged inline-media entry naming that magnet in a DM,
+        // even under an alternate URI spelling, and Bob's DM renderer fetches it.
+        await sendForgedInlineMedia(
+          mallory,
+          alternateMagnetFor('peer-0'),
+          ActionNamespace.DIRECT_MESSAGE,
+          'peer-1'
+        )
+        await bob.fileTransfer.download(
+          alternateMagnetFor('peer-0'),
+          peerFileKey,
+          { origin: DownloadOrigin.INLINE_MEDIA }
+        )
+
+        expect(bobToMallory.getMessageLog().filter(isInlineMedia)).toHaveLength(
+          1
+        )
+
+        // Alice withdraws her group offer: Bob stops seeding despite the DM entry.
+        await alice.chatRoom.rescindFileOffer()
+        await settle()
+
+        expect(bob.fileTransfer.rescind).toHaveBeenCalledWith(offerMagnet)
       })
     })
   })

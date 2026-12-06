@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react'
-import type { FileTransfer } from 'secure-file-transfer'
-import { TorrentFile } from 'webtorrent'
 
+import {
+  DownloadedFile,
+  DownloadOrigin,
+  FileTransferAdapter,
+} from 'core/adapters/types'
 import { FileReference } from 'core/models/chat'
 
 export enum InlineMediaDownloadState {
@@ -11,7 +14,10 @@ export enum InlineMediaDownloadState {
 }
 
 /** The part of a downloaded file that rendering it needs. */
-export type InlineMediaFile = Pick<TorrentFile, 'name' | 'length' | 'getBlob'>
+export type InlineMediaFile = Pick<
+  DownloadedFile,
+  'name' | 'length' | 'getBlob'
+>
 
 export type InlineMediaDownload =
   | { state: InlineMediaDownloadState.LOADING }
@@ -29,11 +35,11 @@ export type InlineMediaDownload =
  * may be corrupt. That has to end the loading state. Left unhandled, the
  * rejection escaped the effect and the message showed a spinner forever.
  *
- * Takes only the slice of {@link FileTransfer} it uses, so a test can hand it a
- * typed stand-in rather than a cast one.
+ * Takes only the slice of {@link FileTransferAdapter} it uses, so a test can
+ * hand it a typed stand-in rather than a cast one.
  */
 export const useInlineMediaDownload = (
-  fileTransfer: Pick<FileTransfer, 'download'>,
+  fileTransfer: Pick<FileTransferAdapter, 'download'>,
   { magnetURI, fileKey }: FileReference
 ): InlineMediaDownload => {
   const [download, setDownload] = useState<InlineMediaDownload>({
@@ -54,18 +60,20 @@ export const useInlineMediaDownload = (
         : { state: InlineMediaDownloadState.LOADING }
     )
 
-    fileTransfer.download(magnetURI, fileKey).then(
-      files => {
-        if (isCurrent) {
-          setDownload({ state: InlineMediaDownloadState.READY, files })
-        }
-      },
-      (error: unknown) => {
-        console.error('Inline media could not be downloaded', error)
+    fileTransfer
+      .download(magnetURI, fileKey, { origin: DownloadOrigin.INLINE_MEDIA })
+      .then(
+        files => {
+          if (isCurrent) {
+            setDownload({ state: InlineMediaDownloadState.READY, files })
+          }
+        },
+        (error: unknown) => {
+          console.error('Inline media could not be downloaded', error)
 
-        if (isCurrent) setDownload({ state: InlineMediaDownloadState.FAILED })
-      }
-    )
+          if (isCurrent) setDownload({ state: InlineMediaDownloadState.FAILED })
+        }
+      )
 
     return () => {
       isCurrent = false

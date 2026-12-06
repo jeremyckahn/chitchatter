@@ -2,6 +2,8 @@ import { beforeAll, vi } from 'vitest'
 
 import { createPlatformAdapters } from 'core/adapters/noop'
 import {
+  DownloadOptions,
+  DownloadOrigin,
   FileTransferAdapter,
   IdAdapter,
   PlatformAdapters,
@@ -138,6 +140,7 @@ export const createClient = (
   // Mirrors the web adapter (keyed by canonical magnet key), which is shared by a group room and every
   // direct-message room on one host and so remembers what any of them started.
   const originated = new Set<string>()
+  const downloadOrigins = new Map<string, DownloadOrigin>()
   // Counted per room and keyed by canonical magnet key, as the web adapter does.
   const inlineMedia = new Map<string, number>()
   const fileTransfer: FileTransferAdapter = {
@@ -146,16 +149,38 @@ export const createClient = (
 
       return magnetFor(peerId)
     }),
+    download: vi.fn(
+      async (
+        magnetURI: string,
+        _fileKey: string,
+        { origin }: DownloadOptions
+      ) => {
+        const key = getMagnetKey(magnetURI)
+
+        if (!downloadOrigins.has(key)) {
+          downloadOrigins.set(key, origin)
+        }
+
+        return []
+      }
+    ),
     rescind: vi.fn(async (magnetURI: string) => {
-      originated.delete(getMagnetKey(magnetURI))
+      const key = getMagnetKey(magnetURI)
+
+      originated.delete(key)
+      downloadOrigins.delete(key)
     }),
     rescindAll: vi.fn(async () => {
       originated.clear()
+      downloadOrigins.clear()
       inlineMedia.clear()
     }),
     isOffering: vi.fn(() => true),
     isOriginated: vi.fn((magnetURI: string) =>
       originated.has(getMagnetKey(magnetURI))
+    ),
+    getDownloadOrigin: vi.fn((magnetURI: string) =>
+      downloadOrigins.get(getMagnetKey(magnetURI))
     ),
     trackInlineMedia: vi.fn((magnetURI: string) => {
       const key = getMagnetKey(magnetURI)

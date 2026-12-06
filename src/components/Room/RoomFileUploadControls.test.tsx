@@ -24,10 +24,12 @@ const createRoom = () => {
   const network = createInMemoryNetwork()
   const fileTransfer: FileTransferAdapter = {
     offer: vi.fn(async () => 'magnet:self'),
+    download: vi.fn(async () => []),
     rescind: vi.fn(async () => {}),
     rescindAll: vi.fn(async () => {}),
     isOffering: vi.fn(() => true),
     isOriginated: vi.fn(() => false),
+    getDownloadOrigin: vi.fn(() => undefined),
     trackInlineMedia: vi.fn(),
     untrackInlineMedia: vi.fn(),
     isInlineMedia: vi.fn(() => false),

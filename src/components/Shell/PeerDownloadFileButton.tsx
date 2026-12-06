@@ -3,8 +3,9 @@ import Box from '@mui/material/Box'
 import CircularProgress from '@mui/material/CircularProgress'
 import Fab from '@mui/material/Fab'
 import Tooltip from '@mui/material/Tooltip'
-import { useContext, useState } from 'react'
+import { useContext, useMemo, useState } from 'react'
 
+import { createWebFileTransfer } from 'adapters/web'
 import { ShellContext } from 'contexts/ShellContext'
 import { isError } from 'core/lib/type-guards'
 import { Peer } from 'core/models/chat'
@@ -38,7 +39,11 @@ export const PeerDownloadFileButton = ({
   // The group room's own service, which `Shell` provides around the peer list.
   // The offer being downloaded is that room's, so this is the client whose
   // seeding the room stops when the offer is withdrawn or the room is left.
-  const { fileTransfer } = useRoomFileTransfer()
+  const fileTransferService = useRoomFileTransfer()
+  const fileTransfer = useMemo(
+    () => createWebFileTransfer(fileTransferService),
+    [fileTransferService]
+  )
   const { getDisplayUsername } = usePeerNameDisplay()
   const { offeredFile } = peer
 

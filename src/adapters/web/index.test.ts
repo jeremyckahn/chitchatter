@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { createWebFileTransfer, FileTransferSource } from 'adapters/web'
+import { DownloadOrigin } from 'core/adapters/types'
 
 const files = [{ name: 'doc.pdf', type: 'application/pdf', size: 10 }]
 
@@ -21,6 +22,11 @@ const createSource = () => {
         torrents.add(magnetURI)
 
         return magnetURI
+      }),
+      download: vi.fn(async (magnetURI: string) => {
+        torrents.add(magnetURI)
+
+        return []
       }),
       rescind: vi.fn((magnetURI: string) => {
         torrents.delete(magnetURI)
@@ -256,6 +262,10 @@ describe('createWebFileTransfer', () => {
             torrents.add(offeredUri)
             return offeredUri
           }),
+          download: vi.fn(async (uri: string) => {
+            torrents.add(uri)
+            return []
+          }),
           rescind: vi.fn((uri: string) => {
             torrents.delete(uri)
           }),
@@ -304,6 +314,154 @@ describe('createWebFileTransfer', () => {
       adapter.untrackInlineMedia(alternateUri)
 
       expect(adapter.isInlineMedia(uri)).toBe(false)
+    })
+  })
+
+  describe('download origin', () => {
+    it('records why a torrent was downloaded when the download starts', async () => {
+      const { source } = createSource()
+      const adapter = createWebFileTransfer(source)
+      const onProgress = vi.fn()
+
+      await adapter.download('magnet:offer', 'key-1', {
+        origin: DownloadOrigin.FILE_OFFER,
+        doSave: true,
+        onProgress,
+      })
+      await adapter.download('magnet:media', 'key-2', {
+        origin: DownloadOrigin.INLINE_MEDIA,
+      })
+
+      expect(adapter.getDownloadOrigin('magnet:offer')).toBe(
+        DownloadOrigin.FILE_OFFER
+      )
+      expect(adapter.getDownloadOrigin('magnet:media')).toBe(
+        DownloadOrigin.INLINE_MEDIA
+      )
+      expect(adapter.getDownloadOrigin('magnet:unknown')).toBeUndefined()
+      expect(source.fileTransfer.download).toHaveBeenNthCalledWith(
+        1,
+        'magnet:offer',
+        'key-1',
+        { doSave: true, onProgress }
+      )
+      expect(source.fileTransfer.download).toHaveBeenNthCalledWith(
+        2,
+        'magnet:media',
+        'key-2'
+      )
+    })
+
+    it('keeps the first reason recorded even if downloaded again for another reason', async () => {
+      const { source } = createSource()
+      const adapter = createWebFileTransfer(source)
+
+      await adapter.download('magnet:file', 'key-1', {
+        origin: DownloadOrigin.FILE_OFFER,
+      })
+      await adapter.download('magnet:file', 'key-1', {
+        origin: DownloadOrigin.INLINE_MEDIA,
+      })
+
+      expect(adapter.getDownloadOrigin('magnet:file')).toBe(
+        DownloadOrigin.FILE_OFFER
+      )
+    })
+
+    it('records the origin synchronously before the download settles', () => {
+      const { source } = createSource()
+
+      vi.mocked(source.fileTransfer.download).mockReturnValueOnce(
+        new Promise(() => {})
+      )
+
+      const adapter = createWebFileTransfer(source)
+
+      void adapter.download('magnet:pending', 'key-1', {
+        origin: DownloadOrigin.FILE_OFFER,
+      })
+
+      expect(adapter.getDownloadOrigin('magnet:pending')).toBe(
+        DownloadOrigin.FILE_OFFER
+      )
+    })
+
+    it('shares download origins across adapters on one service and isolates separate services', async () => {
+      const { source } = createSource()
+      const groupRoom = createWebFileTransfer(source)
+      const directMessageRoom = createWebFileTransfer(source)
+      const otherService = createWebFileTransfer(createSource().source)
+
+      await directMessageRoom.download('magnet:dm-img', 'key-1', {
+        origin: DownloadOrigin.INLINE_MEDIA,
+      })
+
+      expect(groupRoom.getDownloadOrigin('magnet:dm-img')).toBe(
+        DownloadOrigin.INLINE_MEDIA
+      )
+      expect(otherService.getDownloadOrigin('magnet:dm-img')).toBeUndefined()
+    })
+
+    it('matches alternate magnet URI spellings across download, getDownloadOrigin, and rescind', async () => {
+      const hash = 'e'.repeat(40)
+      const downloadedUri = `magnet:?xt=urn:btih:${hash}&dn=doc.pdf`
+      const alternateUri = `magnet:?dn=other.pdf&xt=urn:btih:${hash.toUpperCase()}`
+      const { source } = createSource()
+      const adapter = createWebFileTransfer(source)
+
+      await adapter.download(downloadedUri, 'key-1', {
+        origin: DownloadOrigin.FILE_OFFER,
+      })
+
+      expect(adapter.getDownloadOrigin(alternateUri)).toBe(
+        DownloadOrigin.FILE_OFFER
+      )
+      expect(adapter.isOffering(alternateUri)).toBe(true)
+
+      await adapter.rescind(alternateUri)
+
+      expect(source.fileTransfer.rescind).toHaveBeenCalledWith(downloadedUri)
+      expect(adapter.getDownloadOrigin(downloadedUri)).toBeUndefined()
+      expect(adapter.isOffering(downloadedUri)).toBe(false)
+    })
+
+    it('keeps the first download origin when downloaded again under an alternate spelling', async () => {
+      const hash = 'f'.repeat(40)
+      const downloadedUri = `magnet:?xt=urn:btih:${hash}&dn=doc.pdf`
+      const alternateUri = `magnet:?dn=other.pdf&xt=urn:btih:${hash.toUpperCase()}`
+      const { source } = createSource()
+      const adapter = createWebFileTransfer(source)
+
+      await adapter.download(downloadedUri, 'key-1', {
+        origin: DownloadOrigin.FILE_OFFER,
+      })
+      await adapter.download(alternateUri, 'key-1', {
+        origin: DownloadOrigin.INLINE_MEDIA,
+      })
+
+      expect(adapter.getDownloadOrigin(downloadedUri)).toBe(
+        DownloadOrigin.FILE_OFFER
+      )
+      expect(adapter.getDownloadOrigin(alternateUri)).toBe(
+        DownloadOrigin.FILE_OFFER
+      )
+    })
+
+    it('clears all download origins on rescindAll', async () => {
+      const { source } = createSource()
+      const adapter = createWebFileTransfer(source)
+
+      await adapter.download('magnet:one', 'key-1', {
+        origin: DownloadOrigin.FILE_OFFER,
+      })
+      await adapter.download('magnet:two', 'key-2', {
+        origin: DownloadOrigin.INLINE_MEDIA,
+      })
+
+      await adapter.rescindAll()
+
+      expect(adapter.getDownloadOrigin('magnet:one')).toBeUndefined()
+      expect(adapter.getDownloadOrigin('magnet:two')).toBeUndefined()
     })
   })
 })
