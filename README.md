@@ -11,8 +11,9 @@
 > **Chitchatter's feature set is currently LOCKED until further notice.**
 >
 > - **No new functionality is being accepted or built.**
-> - **Pull requests and feature requests that add new functionality will be deferred** (left open but not reviewed or merged) until this notice is removed.
-> - Bug fixes, security fixes and documentation improvements are still welcome. Please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you find a bug.
+> - **Pull requests are currently closed.** Chitchatter has received far more contributions than I have the bandwidth to review, so opening pull requests is limited to the maintainer until this notice is removed.
+> - Feature requests will not be acted on until this notice is removed.
+> - Bug reports are still welcome. Please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you find a bug.
 
 ---
 
@@ -95,11 +96,11 @@ Chitchatter offers a private and secure solution for:
 ### 💻️ Project status
 
 > [!IMPORTANT]
-> **The feature set is currently locked until further notice** (see the notice at the top of this README). Pull requests and feature requests for new functionality will be deferred until the notice is removed.
+> **The feature set is currently locked and pull requests are closed until further notice** (see the notice at the top of this README). The volume of contributions has outgrown my bandwidth to keep up with them.
 
 I consider Chitchatter feature-complete inasmuch it does all the things I personally need it to do. **I am committed to fixing any significant bugs** that are reported, so please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you discover one! Aside from that, **Chitchatter is in maintenance mode** for the moment until I have more bandwidth.
 
-While the feature freeze is in effect, new feature requests (including paid ones) and pull requests that add new functionality will not be acted on. Bug fixes, security fixes and documentation improvements are still welcome as Pull Requests, and I am happy to help shepherd those along.
+While the feature freeze is in effect, new feature requests (including paid ones) will not be acted on. Pull requests are closed as well: Chitchatter has received more contributions than I can realistically review, and I don't have the bandwidth to keep up with them. Rather than let them pile up unreviewed, I have limited opening pull requests to myself until this changes. If you find a bug, please report it as an issue instead so that I can address it.
 
 If you don't agree with the direction of the project, you are welcome to fork Chitchatter and take it in another one.
 
