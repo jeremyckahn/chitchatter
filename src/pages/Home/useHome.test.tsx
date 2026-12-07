@@ -134,6 +134,97 @@ describe('useHome Hook', () => {
     expect(navigate).toHaveBeenCalledWith(`/private/${result.current.roomName}`)
   })
 
+  it.each([
+    ['public', 'team #1', '/public/team%20%231'],
+    ['public', 'what?', '/public/what%3F'],
+    ['public', 'a/b', '/public/a%2Fb'],
+    ['public', '100%', '/public/100%25'],
+    ['private', 'team #1', '/private/team%20%231'],
+  ])(
+    'should encode the room name when joining a %s room named %j',
+    (roomType, roomName, expectedPath) => {
+      const navigate = vi.fn()
+
+      ;(useNavigate as Mock).mockReturnValue(navigate)
+
+      const { result } = renderHook(() => useHome(), {
+        wrapper: MockShellContextProvider,
+      })
+
+      act(() => {
+        result.current.setRoomName(roomName)
+      })
+
+      act(() => {
+        if (roomType === 'public') {
+          result.current.handleJoinPublicRoomClick()
+        } else {
+          result.current.handleJoinPrivateRoomClick()
+        }
+      })
+
+      expect(navigate).toHaveBeenCalledWith(expectedPath)
+    }
+  )
+
+  it('should decode the room name from a pasted room link', () => {
+    const navigate = vi.fn()
+
+    ;(useNavigate as Mock).mockReturnValue(navigate)
+
+    const { result } = renderHook(() => useHome(), {
+      wrapper: MockShellContextProvider,
+    })
+
+    const event = {
+      target: { value: 'http://localhost:3000/public/team%20%231' },
+    } as React.ChangeEvent<HTMLInputElement>
+
+    act(() => {
+      result.current.handleRoomNameChange(event)
+    })
+
+    expect(result.current.roomName).toBe('team #1')
+
+    act(() => {
+      result.current.handleJoinPublicRoomClick()
+    })
+
+    expect(navigate).toHaveBeenCalledWith('/public/team%20%231')
+  })
+
+  it('should keep a pasted room link name that is not valid percent-encoding', () => {
+    const { result } = renderHook(() => useHome(), {
+      wrapper: MockShellContextProvider,
+    })
+
+    const event = {
+      target: { value: 'http://localhost:3000/public/100%' },
+    } as React.ChangeEvent<HTMLInputElement>
+
+    act(() => {
+      result.current.handleRoomNameChange(event)
+    })
+
+    expect(result.current.roomName).toBe('100%')
+  })
+
+  it('should not decode a room name that was typed rather than pasted', () => {
+    const { result } = renderHook(() => useHome(), {
+      wrapper: MockShellContextProvider,
+    })
+
+    const event = {
+      target: { value: 'team%20one' },
+    } as React.ChangeEvent<HTMLInputElement>
+
+    act(() => {
+      result.current.handleRoomNameChange(event)
+    })
+
+    expect(result.current.roomName).toBe('team%20one')
+  })
+
   it('should set showEmbedCode to true when handleGetEmbedCodeClick is called', () => {
     const { result } = renderHook(() => useHome(), {
       wrapper: MockShellContextProvider,
