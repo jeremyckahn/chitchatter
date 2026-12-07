@@ -1,6 +1,7 @@
+import { render, screen } from '@testing-library/react'
 import { PrismAsyncLight } from 'react-syntax-highlighter'
 
-import { embedCodeLanguage } from './EmbedCodeDialog'
+import { EmbedCodeDialog, embedCodeLanguage } from './EmbedCodeDialog'
 
 // The library populates this static from its table of async language loaders
 // but its type definitions omit it, so it is read and narrowed at runtime.
@@ -28,5 +29,21 @@ describe('EmbedCodeDialog', () => {
 
   test('the "html" alias is not loadable, which is why it is avoided', () => {
     expect(getLoadableLanguages()).not.toContain('html')
+  })
+})
+
+describe('EmbedCodeDialog iframe snippet', () => {
+  test('encodes the room name into a single path segment of the iframe src', () => {
+    render(
+      <EmbedCodeDialog
+        showEmbedCode
+        handleEmbedCodeWindowClose={() => {}}
+        roomName="team #1?/x"
+      />
+    )
+
+    expect(
+      screen.getByText(/<iframe src=/, { exact: false }).textContent
+    ).toContain(`public/team%20%231%3F%2Fx?embed=1"`)
   })
 })

@@ -12,6 +12,27 @@ const rRoomNameAppPrefix =
     ? `^${window.location.origin}/#/(${roomTypePrefixesDelimitedForRegExp})/`
     : `^${window.location.origin}/(${roomTypePrefixesDelimitedForRegExp})/`
 
+/**
+ * A room link's path holds the room name percent-encoded, so a name taken from
+ * a pasted link is decoded back to the name it stands for. A segment that is
+ * not valid percent-encoding is kept as it is.
+ */
+const decodeRoomNameFromLink = (encodedRoomName: string): string => {
+  try {
+    return decodeURIComponent(encodedRoomName)
+  } catch {
+    return encodedRoomName
+  }
+}
+
+/**
+ * The room name as a single URL path segment. Without encoding, characters
+ * such as `#`, `?` and `/` end the segment, so the user would join a different
+ * room than the one they named, or none at all.
+ */
+const toRoomPathSegment = (roomName: string): string =>
+  encodeURIComponent(roomName)
+
 export const useHome = () => {
   const { setTitle } = useContext(ShellContext)
   const [roomNameType, setRoomNameType] = useState<RoomNameType>(
@@ -29,9 +50,13 @@ export const useHome = () => {
 
   const handleRoomNameChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const { value } = event.target
-    const baseRoomName = value.replace(new RegExp(rRoomNameAppPrefix), '')
+    const roomNameAppPrefix = new RegExp(rRoomNameAppPrefix)
 
-    setRoomName(baseRoomName)
+    setRoomName(
+      roomNameAppPrefix.test(value)
+        ? decodeRoomNameFromLink(value.replace(roomNameAppPrefix, ''))
+        : value
+    )
   }
 
   const handleRoomNameTypeChange = (
@@ -53,11 +78,11 @@ export const useHome = () => {
   }
 
   const handleJoinPublicRoomClick = () => {
-    navigate(`/public/${roomName}`)
+    navigate(`/public/${toRoomPathSegment(roomName)}`)
   }
 
   const handleJoinPrivateRoomClick = () => {
-    navigate(`/private/${roomName}`)
+    navigate(`/private/${toRoomPathSegment(roomName)}`)
   }
 
   const handleGetEmbedCodeClick = () => {
