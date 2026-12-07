@@ -1,5 +1,7 @@
 import { createContext, useContext } from 'react'
 
+import { createWebFileTransfer } from 'adapters/web'
+import { FileTransferAdapter } from 'core/adapters/types'
 import { FileTransferService } from 'services/FileTransfer'
 
 /**
@@ -37,3 +39,13 @@ export const useRoomFileTransfer = (): FileTransferService => {
 
   return fileTransferService
 }
+
+/**
+ * Reads the shared {@link FileTransferAdapter} for the enclosing room.
+ *
+ * Returns the exact cached adapter instance used by the room's `ChatRoom`, so
+ * its reference stays stable across re-renders and downloads recorded here are
+ * immediately visible to the room's seeding guards.
+ */
+export const useRoomFileTransferAdapter = (): FileTransferAdapter =>
+  createWebFileTransfer(useRoomFileTransfer())

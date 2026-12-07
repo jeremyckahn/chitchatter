@@ -83,6 +83,7 @@ interface SharedMagnetRecord {
 }
 
 const recordsBySource = new WeakMap<FileTransferSource, SharedMagnetRecord>()
+const adaptersBySource = new WeakMap<FileTransferSource, FileTransferAdapter>()
 
 /**
  * What this client knows about the torrents of a file transfer service.
@@ -112,6 +113,10 @@ const getSharedMagnetRecord = (source: FileTransferSource) => {
 /**
  * Encrypted file transfer over WebTorrent.
  *
+ * Cached per {@link FileTransferSource} so the group room, every direct-message
+ * room, and UI components on the same service share one adapter instance with a
+ * stable reference across renders.
+ *
  * The underlying library takes a `FileList`/`File[]`, which the core's
  * structural `FileHandle` is the minimal shape of — the web app always passes
  * real `File`s, so the cast is sound here and nowhere else.
@@ -119,6 +124,10 @@ const getSharedMagnetRecord = (source: FileTransferSource) => {
 export const createWebFileTransfer = (
   fileTransferService: FileTransferSource
 ): FileTransferAdapter => {
+  const existing = adaptersBySource.get(fileTransferService)
+
+  if (existing) return existing
+
   const { fileTransfer } = fileTransferService
   const { originated, downloadOrigins, inlineMedia, rawByKey } =
     getSharedMagnetRecord(fileTransferService)
@@ -131,7 +140,7 @@ export const createWebFileTransfer = (
     return known && fileTransfer.isOffering(known) ? known : magnetURI
   }
 
-  return {
+  const adapter: FileTransferAdapter = {
     offer: async (files: readonly FileHandle[], fileKey: string) => {
       const magnetURI = await fileTransfer.offer(
         files as unknown as File[],
@@ -151,6 +160,11 @@ export const createWebFileTransfer = (
     ) => {
       const key = getMagnetKey(magnetURI)
 
+      // Recorded synchronously before the download settles so a withdrawal
+      // racing an in-flight download still sees it, and intentionally never
+      // cleared on failure: a peer could otherwise post a duplicate inline
+      // entry with a bad `fileKey` to erase an existing `INLINE_MEDIA` origin
+      // and reopen #648. Only `rescind` and `rescindAll` clear recorded origins.
       if (!downloadOrigins.has(key)) {
         downloadOrigins.set(key, origin)
       }
@@ -215,6 +229,10 @@ export const createWebFileTransfer = (
     isInlineMedia: (magnetURI: string) =>
       inlineMedia.has(getMagnetKey(magnetURI)),
   }
+
+  adaptersBySource.set(fileTransferService, adapter)
+
+  return adapter
 }
 
 export const webIds: IdAdapter = { uuid: () => uuid() }

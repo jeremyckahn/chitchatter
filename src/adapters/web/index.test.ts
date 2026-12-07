@@ -386,6 +386,29 @@ describe('createWebFileTransfer', () => {
       )
     })
 
+    it('keeps an existing origin intact when a subsequent download fails', async () => {
+      const { source } = createSource()
+      const adapter = createWebFileTransfer(source)
+
+      await adapter.download('magnet:img', 'good-key', {
+        origin: DownloadOrigin.INLINE_MEDIA,
+      })
+
+      vi.mocked(source.fileTransfer.download).mockRejectedValueOnce(
+        new Error('wrong password')
+      )
+
+      await expect(
+        adapter.download('magnet:img', 'bad-key', {
+          origin: DownloadOrigin.INLINE_MEDIA,
+        })
+      ).rejects.toThrow('wrong password')
+
+      expect(adapter.getDownloadOrigin('magnet:img')).toBe(
+        DownloadOrigin.INLINE_MEDIA
+      )
+    })
+
     it('shares download origins across adapters on one service and isolates separate services', async () => {
       const { source } = createSource()
       const groupRoom = createWebFileTransfer(source)

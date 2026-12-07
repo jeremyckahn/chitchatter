@@ -2,12 +2,14 @@ import { renderHook } from '@testing-library/react'
 import { PropsWithChildren } from 'react'
 import { describe, expect, test, vi } from 'vitest'
 
+import { createWebFileTransfer } from 'adapters/web'
 import { FileTransferService } from 'services/FileTransfer'
 import { withoutUncaughtErrorReports } from 'test-utils/withoutUncaughtErrorReports'
 
 import {
   RoomFileTransferContext,
   useRoomFileTransfer,
+  useRoomFileTransferAdapter,
 } from './RoomFileTransferContext'
 
 /** Counts the WebTorrent clients built, which is all these tests care about. */
@@ -70,5 +72,25 @@ describe('RoomFileTransferContext', () => {
     })
 
     expect(result.current).toBe(fileTransferService)
+  })
+
+  test('returns a stable shared adapter instance across re-renders', () => {
+    const fileTransferService = new FileTransferService({})
+    const Wrapper = ({ children }: PropsWithChildren) => (
+      <RoomFileTransferContext.Provider value={fileTransferService}>
+        {children}
+      </RoomFileTransferContext.Provider>
+    )
+
+    const { result, rerender } = renderHook(
+      () => useRoomFileTransferAdapter(),
+      { wrapper: Wrapper }
+    )
+    const first = result.current
+
+    rerender()
+
+    expect(result.current).toBe(first)
+    expect(result.current).toBe(createWebFileTransfer(fileTransferService))
   })
 })

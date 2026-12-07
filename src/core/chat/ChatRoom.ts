@@ -1493,12 +1493,12 @@ export class ChatRoom extends EventTarget {
    * client originated the torrent or first downloaded it as inline media
    * separates the two without depending on message order across rooms.
    *
-   * Leftover risk: if a peer's forged inline-media entry arrives and renders
-   * *before* this client downloads the file offer, the client fetches the
-   * torrent through the inline-media entry first, so its recorded origin is
-   * `INLINE_MEDIA` and it keeps seeding until the entry scrolls out of the
-   * transcript. To this client that is the same as the peer reposting the file
-   * as inline media, which they could already do.
+   * Known gap (tracked in #705): the attacker controls when to post, so
+   * arriving before receivers download the offer is the normal case for a
+   * deliberate attack rather than a rare race — Mallory can post a forged
+   * inline-media entry the moment Alice's offer is broadcast, causing
+   * receivers' transcripts to fetch it as `INLINE_MEDIA` before anyone clicks
+   * download on the offer, keeping it seeded until the entry scrolls out.
    */
   private isProtectedFromPeerRescind = (magnetURI: string) =>
     this.adapters.fileTransfer.isOriginated(magnetURI) ||

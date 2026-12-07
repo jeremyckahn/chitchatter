@@ -5,10 +5,9 @@ import CircularProgress from '@mui/material/CircularProgress'
 import Dialog from '@mui/material/Dialog'
 import IconButton from '@mui/material/IconButton'
 import Typography from '@mui/material/Typography'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 
-import { createWebFileTransfer } from 'adapters/web'
-import { useRoomFileTransfer } from 'contexts/RoomFileTransferContext'
+import { useRoomFileTransferAdapter } from 'contexts/RoomFileTransferContext'
 import { FileReference } from 'core/models/chat'
 
 import {
@@ -213,11 +212,7 @@ export const InlineFile = ({ file }: InlineFileProps) => {
 }
 
 export const InlineMedia = ({ magnetURI, fileKey }: InlineMediaProps) => {
-  const fileTransferService = useRoomFileTransfer()
-  const fileTransfer = useMemo(
-    () => createWebFileTransfer(fileTransferService),
-    [fileTransferService]
-  )
+  const fileTransfer = useRoomFileTransferAdapter()
 
   return (
     <InlineMediaView
