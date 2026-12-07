@@ -11,7 +11,7 @@
 > **Chitchatter's feature set is currently LOCKED until further notice.**
 >
 > - **No new functionality is being accepted or built.**
-> - **Pull requests are currently closed.** Chitchatter has received far more contributions than I have the bandwidth to review, so new pull requests (including bug fixes) will be closed without review until this notice is removed.
+> - **Pull requests are currently closed.** Chitchatter has received far more contributions than I have the bandwidth to review, so opening pull requests is limited to the maintainer until this notice is removed.
 > - Feature requests will not be acted on until this notice is removed.
 > - Bug reports are still welcome. Please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you find a bug.
 
@@ -100,7 +100,7 @@ Chitchatter offers a private and secure solution for:
 
 I consider Chitchatter feature-complete inasmuch it does all the things I personally need it to do. **I am committed to fixing any significant bugs** that are reported, so please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you discover one! Aside from that, **Chitchatter is in maintenance mode** for the moment until I have more bandwidth.
 
-While the feature freeze is in effect, new feature requests (including paid ones) will not be acted on. Pull requests are closed as well: Chitchatter has received more contributions than I can realistically review, and I don't have the bandwidth to keep up with them. Rather than let them pile up unreviewed, new pull requests (including bug fixes) will be closed until this changes. If you find a bug, please report it as an issue instead so that I can address it.
+While the feature freeze is in effect, new feature requests (including paid ones) will not be acted on. Pull requests are closed as well: Chitchatter has received more contributions than I can realistically review, and I don't have the bandwidth to keep up with them. Rather than let them pile up unreviewed, I have limited opening pull requests to myself until this changes. If you find a bug, please report it as an issue instead so that I can address it.
 
 If you don't agree with the direction of the project, you are welcome to fork Chitchatter and take it in another one.
 
