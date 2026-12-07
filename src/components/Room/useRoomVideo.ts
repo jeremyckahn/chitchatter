@@ -61,25 +61,8 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
       ]
 
       setVideoDevices(newVideoDevices)
-
-      const [firstVideoDevice] = newVideoDevices
-
-      if (firstVideoDevice && !selfVideoStream) {
-        const newSelfStream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: {
-            deviceId: firstVideoDevice.deviceId,
-          },
-        })
-
-        peerRoom.addStream(newSelfStream, {
-          metadata: { type: StreamType.WEBCAM },
-        })
-
-        setSelfVideoStream(newSelfStream)
-      }
     })()
-  }, [peerRoom, selfVideoStream, setSelfVideoStream])
+  }, [selfVideoStream])
 
   const [sendVideoChangeToPeer] = usePeerAction<VideoState>({
     namespace: ActionNamespace.GROUP,

@@ -18,7 +18,12 @@ import {
   createInMemoryNetwork,
   InMemoryTransport,
 } from 'core/transport/InMemoryTransport'
-import { ActionNamespace } from 'core/transport/types'
+import {
+  ActionNamespace,
+  ActionSender,
+  DataPayload,
+  PeerRoomAction,
+} from 'core/transport/types'
 import {
   setUpTestIdentities,
   keyPairs,
@@ -116,6 +121,50 @@ describe('ChatRoom', () => {
    */
   const delayProofsFrom = (transport: InMemoryTransport, fromPeerId: string) =>
     delayFramesFrom(transport, fromPeerId, PeerAction.IDENTITY_PROOF)
+
+  /**
+   * Passes the `peerAction` sends `transport` makes through `wrap`, so that a
+   * test can hold them back or make them fail. Called before the room joins,
+   * which is when it makes its actions.
+   */
+  const wrapSendsOf = (
+    transport: InMemoryTransport,
+    peerAction: PeerAction,
+    wrap: <T extends DataPayload>(send: ActionSender<T>) => ActionSender<T>
+  ) => {
+    const makeAction = transport.makeAction
+
+    transport.makeAction = <T extends DataPayload>(
+      action: PeerAction,
+      namespace: ActionNamespace
+    ): PeerRoomAction<T> => {
+      const [send, ...rest] = makeAction<T>(action, namespace)
+
+      return action === peerAction ? [wrap(send), ...rest] : [send, ...rest]
+    }
+  }
+
+  /**
+   * Keeps the `peerAction` sends `transport` makes pending, and undelivered,
+   * until the returned function is called.
+   */
+  const holdSendsOf = (
+    transport: InMemoryTransport,
+    peerAction: PeerAction
+  ) => {
+    let release: () => void = () => undefined
+    const released = new Promise<void>(resolve => {
+      release = resolve
+    })
+
+    wrapSendsOf(transport, peerAction, send => async (data, options) => {
+      await released
+
+      return send(data, options)
+    })
+
+    return () => release()
+  }
 
   /** The verification state the first entry of `client`'s log shows. */
   const firstEntryVerification = ({ chatRoom }: { chatRoom: ChatRoom }) => {
@@ -439,6 +488,91 @@ describe('ChatRoom', () => {
 
       expect(liveTextsReceived(lurker)).toEqual(['two', 'three'])
       expect(actionsReceived(lurker)[0]).toBe(PeerAction.MESSAGE_TRANSCRIPT)
+    })
+
+    it('stays ahead of what is sent while it is still being handed over', async () => {
+      const alice = createClient(network, 0)
+      // Alice's history is still on its way to the newcomer when she speaks
+      // again, so the messages she kept for it have not gone out yet.
+      const releaseHistory = holdSendsOf(
+        alice.transport,
+        PeerAction.MESSAGE_TRANSCRIPT
+      )
+
+      await alice.chatRoom.join()
+
+      const newcomer = createRawPeer(network, 'peer-9')
+
+      await alice.chatRoom.sendMessage('one')
+      await alice.chatRoom.sendMessage('two')
+      await newcomer.announce(await metadataOf(2))
+      await waitFor(
+        () => alice.chatRoom.getPeers().length === 1,
+        'Alice to list the newcomer'
+      )
+
+      const sendingThree = alice.chatRoom.sendMessage('three')
+
+      await settle()
+
+      // Listed, but not sent ahead of what it is owed first.
+      expect(liveTextsReceived(newcomer)).toEqual([])
+
+      releaseHistory()
+      await sendingThree
+      await waitFor(
+        () => liveTextsReceived(newcomer).length === 3,
+        'all three messages to arrive'
+      )
+      await settle()
+
+      expect(liveTextsReceived(newcomer)).toEqual(['one', 'two', 'three'])
+      expect(
+        actionsReceived(newcomer).indexOf(PeerAction.MESSAGE_TRANSCRIPT)
+      ).toBeLessThan(actionsReceived(newcomer).indexOf(PeerAction.MESSAGE))
+      expect(alice.chatRoom.getMessageLog().every(isMessageReceived)).toBe(true)
+    })
+
+    it('is not handed over when its send failed', async () => {
+      const alice = createClient(network, 0)
+      const bob = createClient(network, 1)
+      let isFailing = false
+
+      wrapSendsOf(
+        alice.transport,
+        PeerAction.MESSAGE,
+        send => async (data, options) => {
+          if (isFailing) throw new Error('The connection dropped')
+
+          return send(data, options)
+        }
+      )
+
+      await joinAll(alice, bob)
+
+      const newcomer = createRawPeer(network, 'peer-9')
+
+      isFailing = true
+      await alice.chatRoom.sendMessage('never delivered')
+      isFailing = false
+
+      // Alice is shown that it did not go out...
+      expect(alice.chatRoom.getMessageLog().some(isMessageReceived)).toBe(false)
+
+      await newcomer.announce(await metadataOf(2))
+      await waitFor(
+        () =>
+          newcomer.contentReceived.some(
+            ({ peerAction, peerId }) =>
+              peerAction === PeerAction.MESSAGE_TRANSCRIPT &&
+              peerId === 'peer-0'
+          ),
+        "Alice's history to arrive"
+      )
+      await settle()
+
+      // ...so no one is handed it later either.
+      expect(liveTextsReceived(newcomer)).toEqual([])
     })
 
     it('is dropped when the peer leaves without announcing itself', async () => {

@@ -57,6 +57,20 @@ const saidBeforeAnnouncing = 'said while the lurker was hiding'
 
 const saidAfterAnnouncing = 'said once the lurker was listed'
 
+/**
+ * How long after connecting the newcomer announces itself: an honest client
+ * that is a little slow, well inside `lateAnnouncementWindow`.
+ */
+const honestAnnouncementDelayMs = 2_000
+
+const saidBeforeItConnected = 'said before the newcomer connected'
+
+const firstSaidWhileUnlisted = 'first thing said before it was listed'
+
+const secondSaidWhileUnlisted = 'second thing said before it was listed'
+
+const saidOnceListed = 'said once the newcomer was listed'
+
 const verifiedPeerLabel =
   'This person has proven they hold the key behind the fingerprint shown. Names are not unique, so compare the fingerprint to be sure who this is.'
 
@@ -159,6 +173,7 @@ test.describe('A peer the room does not list', () => {
     expect(await hidden.getReceivedRoomContent()).toEqual({
       messages: [],
       transcripts: [],
+      chatInOrder: [],
       streamTypes: [],
       mediaStateChanges: [],
     })
@@ -216,5 +231,77 @@ test.describe('A peer the room does not list', () => {
       .toEqual([
         `${PeerAction.VIDEO_CHANGE}:${JSON.stringify(VideoState.STOPPED)}`,
       ])
+  })
+
+  test('is handed what was said before it was listed when it announces itself in time', async ({
+    browser,
+  }) => {
+    const alice = await openClient(browser)
+    const roomId = await joinPublicRoom(alice)
+
+    // Part of the history any newcomer to this public room is handed.
+    await sendMessage(alice, saidBeforeItConnected)
+
+    const newcomer = await joinAsHostilePeer(browser, roomId)
+
+    lurker = newcomer
+
+    // Alice greets every peer that connects with her announcement, so once it
+    // has heard hers she knows it is there, and keeps what she says for it.
+    await expect
+      .poll(async () => (await newcomer.getOverheardIdentities()).length, {
+        timeout: connectionTimeout,
+      })
+      .toBeGreaterThan(0)
+
+    const connectedAt = Date.now()
+
+    await sendMessage(alice, firstSaidWhileUnlisted)
+    await sendMessage(alice, secondSaidWhileUnlisted)
+
+    await alice.waitForTimeout(
+      Math.max(0, honestAnnouncementDelayMs - (Date.now() - connectedAt))
+    )
+
+    // Not listed yet, so nothing has been sent to it.
+    expect((await newcomer.getReceivedRoomContent()).chatInOrder).toEqual([])
+    // Timed from when it heard Alice, a moment after she heard it connect:
+    // half the window leaves room for that gap.
+    expect(Date.now() - connectedAt).toBeLessThan(lateAnnouncementWindow / 2)
+
+    const { peerName } = await newcomer.announceSelf()
+
+    await expect(
+      alice.getByRole('listitem').filter({ hasText: peerName })
+    ).toBeVisible({ timeout: connectionTimeout })
+
+    await sendMessage(alice, saidOnceListed)
+
+    // The history first, then what was kept for it while it was unlisted, in
+    // the order it was said, then what was said once it was listed: each live
+    // message exactly once.
+    const expectedChat = [
+      `transcript:${JSON.stringify([
+        saidBeforeItConnected,
+        firstSaidWhileUnlisted,
+        secondSaidWhileUnlisted,
+      ])}`,
+      `message:${firstSaidWhileUnlisted}`,
+      `message:${secondSaidWhileUnlisted}`,
+      `message:${saidOnceListed}`,
+    ]
+
+    await expect
+      .poll(async () => (await newcomer.getReceivedRoomContent()).chatInOrder, {
+        timeout: connectionTimeout,
+      })
+      .toEqual(expectedChat)
+
+    // Nothing arrives a second time later on.
+    await alice.waitForTimeout(withholdingSettleMs)
+
+    expect((await newcomer.getReceivedRoomContent()).chatInOrder).toEqual(
+      expectedChat
+    )
   })
 })
