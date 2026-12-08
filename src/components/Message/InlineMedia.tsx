@@ -6,9 +6,8 @@ import Dialog from '@mui/material/Dialog'
 import IconButton from '@mui/material/IconButton'
 import Typography from '@mui/material/Typography'
 import { useEffect, useState } from 'react'
-import { TorrentFile } from 'webtorrent'
 
-import { useRoomFileTransfer } from 'contexts/RoomFileTransferContext'
+import { useRoomFileTransferAdapter } from 'contexts/RoomFileTransferContext'
 import { FileReference } from 'core/models/chat'
 
 import {
@@ -91,7 +90,7 @@ export const getInlineMediaMimeType = (
 const maxInlineMediaBytes = 200 * 1000 * 1000
 
 const useBlobUrl = (
-  file: Pick<TorrentFile, 'getBlob'>,
+  file: Pick<InlineMediaFile, 'getBlob'>,
   mimeType: InlineMediaMimeType | undefined
 ) => {
   const [url, setUrl] = useState<string>()
@@ -213,7 +212,7 @@ export const InlineFile = ({ file }: InlineFileProps) => {
 }
 
 export const InlineMedia = ({ magnetURI, fileKey }: InlineMediaProps) => {
-  const { fileTransfer } = useRoomFileTransfer()
+  const fileTransfer = useRoomFileTransferAdapter()
 
   return (
     <InlineMediaView

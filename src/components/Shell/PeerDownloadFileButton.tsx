@@ -10,7 +10,7 @@ import { isError } from 'core/lib/type-guards'
 import { Peer } from 'core/models/chat'
 
 import { usePeerNameDisplay } from 'components/PeerNameDisplay/usePeerNameDisplay'
-import { useRoomFileTransfer } from 'contexts/RoomFileTransferContext'
+import { useRoomFileTransferAdapter } from 'contexts/RoomFileTransferContext'
 import { downloadAndSaveFiles } from 'services/FileTransfer'
 
 interface PeerDownloadFileButtonProps {
@@ -35,10 +35,11 @@ export const PeerDownloadFileButton = ({
     null
   )
   const shellContext = useContext(ShellContext)
-  // The group room's own service, which `Shell` provides around the peer list.
-  // The offer being downloaded is that room's, so this is the client whose
-  // seeding the room stops when the offer is withdrawn or the room is left.
-  const { fileTransfer } = useRoomFileTransfer()
+  // The group room's own adapter, backed by the service `Shell` provides around
+  // the peer list. The offer being downloaded is that room's, so this is the
+  // client whose seeding the room stops when the offer is withdrawn or the room
+  // is left.
+  const fileTransfer = useRoomFileTransferAdapter()
   const { getDisplayUsername } = usePeerNameDisplay()
   const { offeredFile } = peer
 

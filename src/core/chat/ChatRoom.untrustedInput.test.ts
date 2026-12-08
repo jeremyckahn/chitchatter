@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { DownloadOrigin } from 'core/adapters/types'
 import { UserMetadata } from 'core/chat/protocol'
 import { messageCharacterSizeLimit } from 'core/config/messaging'
 import { encryption } from 'core/crypto/Encryption'
@@ -522,6 +523,10 @@ describe('ChatRoom', () => {
           textEntry('pad-1'),
         ])
         await settle()
+
+        await alice.fileTransfer.download(original, peerFileKey, {
+          origin: DownloadOrigin.INLINE_MEDIA,
+        })
 
         await bob.chatRoom.sendMessage('evicts first spelling')
         await bob.chatRoom.sendMessage('evicts second spelling')
@@ -1054,6 +1059,53 @@ describe('ChatRoom', () => {
         expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
       })
 
+      it('does not stop a file offer torrent when a forged inline-media entry naming it scrolls out', async () => {
+        const alice = createVictim(2)
+        const bob = createClient(network, 1)
+        const mallory = createHostilePeer()
+
+        await joinAll(alice, bob)
+        await mallory.announce()
+
+        await bob.chatRoom.offerFiles([
+          { name: 'doc.pdf', type: 'application/pdf', size: 10 },
+        ])
+        await settle()
+
+        const offerMagnet = magnetFor('peer-1')
+
+        // Alice downloads Bob's offer first, then Mallory forges an inline-media
+        // entry naming it and scrolls it off the transcript.
+        await alice.fileTransfer.download(offerMagnet, peerFileKey, {
+          origin: DownloadOrigin.FILE_OFFER,
+        })
+        await mallory.send(PeerAction.MEDIA_MESSAGE, {
+          id: 'forged-offer-media',
+          magnetURI: offerMagnet,
+          fileKey: peerFileKey,
+          timeSent: 1_000,
+          authorId: userIds[2],
+        })
+        await settle()
+
+        await alice.fileTransfer.download(offerMagnet, peerFileKey, {
+          origin: DownloadOrigin.INLINE_MEDIA,
+        })
+
+        // Even if the entry scrolls out after Bob is no longer listed as offering
+        // (or while Bob's offer is gone), eviction only stops torrents started as
+        // inline media.
+        await alice.chatRoom.sendMessage('one')
+        await alice.chatRoom.sendMessage('two')
+        await settle()
+
+        expect(alice.chatRoom.getMessageLog().map(isInlineMedia)).toEqual([
+          false,
+          false,
+        ])
+        expect(alice.fileTransfer.rescind).not.toHaveBeenCalled()
+      })
+
       // Every room on a host shares one file transfer, but a room judges an
       // eviction by its own transcript and offers only. A peer can name any
       // magnet it has seen in one entry and push that entry out with more, so
@@ -1197,6 +1249,10 @@ describe('ChatRoom', () => {
           await joinAll(alice, bob)
           await bob.chatRoom.sendInlineMedia([image])
           await settle()
+
+          await alice.fileTransfer.download(magnetFor('peer-1'), peerFileKey, {
+            origin: DownloadOrigin.INLINE_MEDIA,
+          })
 
           expect(alice.chatRoom.getMessageLog()).toHaveLength(1)
 

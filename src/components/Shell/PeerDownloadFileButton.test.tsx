@@ -22,11 +22,13 @@ import { PlatformAdapters } from 'core/adapters/types'
 import { ChatRoom } from 'core/chat/ChatRoom'
 import { deriveUserIdFromKey } from 'core/chat/identity'
 import { encryption } from 'core/crypto/Encryption'
-import { PeerVerificationState } from 'core/models/chat'
+import { PeerVerificationState, UnsentInlineMedia } from 'core/models/chat'
+import { PeerAction } from 'core/models/network'
 import {
   createInMemoryNetwork,
   InMemoryTransport,
 } from 'core/transport/InMemoryTransport'
+import { ActionNamespace } from 'core/transport/types'
 import { FileTransferService } from 'services/FileTransfer'
 import { itemAt } from 'test-utils/itemAt'
 import { userSettingsContextStubFactory } from 'test-utils/stubs/settingsContext'
@@ -113,6 +115,7 @@ interface Identity {
 // its user id is derived from.
 let aliceIdentity: Identity
 let bobIdentity: Identity
+let malloryIdentity: Identity
 
 const createIdentity = async (): Promise<Identity> => {
   const keyPair = await encryption.generateKeyPair()
@@ -240,7 +243,7 @@ const setUp = async ({
 
   const fileKey = itemAt(bob.getPeers(), 0).offeredFile?.fileKey
 
-  return { alice, bob, bobFileTransferService, fileKey, view }
+  return { alice, bob, bobFileTransferService, fileKey, network, view }
 }
 
 const downloadFromPeerList = async () => {
@@ -257,7 +260,8 @@ const downloadFromPeerList = async () => {
 
 describe('PeerDownloadFileButton', () => {
   beforeAll(async () => {
-    ;[aliceIdentity, bobIdentity] = await Promise.all([
+    ;[aliceIdentity, bobIdentity, malloryIdentity] = await Promise.all([
+      createIdentity(),
       createIdentity(),
       createIdentity(),
     ])
@@ -400,5 +404,53 @@ describe('PeerDownloadFileButton', () => {
       })
     ).toBeInTheDocument()
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  // Regression test for https://github.com/jeremyckahn/chitchatter/issues/685
+  test('stops seeding a downloaded offer even if a peer posts a forged inline-media entry naming it', async () => {
+    const { alice, bob, fileKey, network } = await setUp()
+
+    await downloadFromPeerList()
+
+    const roomClient = itemAt(fileTransferClients, 0)
+
+    await waitFor(() =>
+      expect(roomClient.torrents.has(aliceMagnetUri)).toBe(true)
+    )
+
+    // Mallory forges an inline-media message naming Alice's offered magnet.
+    const malloryTransport = new InMemoryTransport(network, 'peer-mallory')
+    const [sendMetadata] = malloryTransport.makeAction(
+      PeerAction.PEER_METADATA,
+      ActionNamespace.GROUP
+    )
+    const [sendInlineMedia] = malloryTransport.makeAction<UnsentInlineMedia>(
+      PeerAction.MEDIA_MESSAGE,
+      ActionNamespace.GROUP
+    )
+
+    await sendMetadata({
+      userId: malloryIdentity.userId,
+      customUsername: 'Mallory',
+      publicKeyString: await encryption.stringifyCryptoKey(
+        malloryIdentity.keyPair.publicKey
+      ),
+    })
+    await sendInlineMedia({
+      id: 'forged-inline-media',
+      authorId: malloryIdentity.userId,
+      magnetURI: aliceMagnetUri,
+      fileKey: fileKey ?? 'k'.repeat(43),
+      timeSent: Date.now(),
+    })
+
+    await waitFor(() => expect(bob.getMessageLog()).toHaveLength(1))
+
+    await alice.rescindFileOffer()
+
+    await waitFor(() =>
+      expect(roomClient.rescind).toHaveBeenCalledWith(aliceMagnetUri)
+    )
+    expect(roomClient.torrents.has(aliceMagnetUri)).toBe(false)
   })
 })

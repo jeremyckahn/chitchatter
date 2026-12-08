@@ -1,4 +1,8 @@
-import { DownloadOpts, TorrentFile } from 'secure-file-transfer'
+import {
+  DownloadedFile,
+  DownloadOptions,
+  DownloadOrigin,
+} from 'core/adapters/types'
 
 /**
  * How a downloaded, decrypted file reaches the user's disk.
@@ -52,17 +56,17 @@ export const getDownloadSaveStrategy = (
 /**
  * The parts of a downloaded file that saving it in memory needs.
  */
-export type SavableFile = Pick<TorrentFile, 'name' | 'createReadStream'>
+export type SavableFile = Pick<DownloadedFile, 'name' | 'createReadStream'>
 
 /**
- * The slice of secure-file-transfer's `FileTransfer` that downloading uses.
- * `FileTransfer` satisfies it; tests supply a typed stand-in.
+ * The slice of {@link FileTransferAdapter} that downloading uses.
+ * `FileTransferAdapter` satisfies it; tests supply a typed stand-in.
  */
 export interface FileDownloader {
   download: (
     magnetURI: string,
-    password: string,
-    downloadOpts?: DownloadOpts
+    fileKey: string,
+    options: DownloadOptions
   ) => Promise<readonly SavableFile[]>
 }
 
@@ -147,6 +151,7 @@ export const downloadAndSaveFiles = async ({
   switch (strategy) {
     case DownloadSaveStrategy.STREAM: {
       await fileTransfer.download(magnetURI, fileKey, {
+        origin: DownloadOrigin.FILE_OFFER,
         doSave: true,
         onProgress,
       })
@@ -155,6 +160,7 @@ export const downloadAndSaveFiles = async ({
 
     case DownloadSaveStrategy.IN_MEMORY: {
       const files = await fileTransfer.download(magnetURI, fileKey, {
+        origin: DownloadOrigin.FILE_OFFER,
         doSave: false,
         onProgress,
       })

@@ -1,4 +1,4 @@
-import { PlatformAdapters } from 'core/adapters/types'
+import { DownloadOrigin, PlatformAdapters } from 'core/adapters/types'
 import {
   ChatRoomErrorContext,
   ChatRoomEvent,
@@ -1481,14 +1481,29 @@ export class ChatRoom extends EventTarget {
     )
   }
 
+  /**
+   * Whether a peer's offer withdrawal or departure must leave this client's
+   * torrent alone.
+   *
+   * Decided from this client's own records, not from the transcript: a peer can
+   * post a forged inline-media entry naming someone else's offered magnet, so
+   * merely appearing in a transcript does not make a torrent inline media. A
+   * legitimate magnet is never both a file offer and inline media because
+   * `sendInlineMedia` creates its own key and torrent, so checking whether this
+   * client originated the torrent or first downloaded it as inline media
+   * separates the two without depending on message order across rooms.
+   *
+   * Known gap (tracked in #705): the attacker controls when to post, so
+   * arriving before receivers download the offer is the normal case for a
+   * deliberate attack rather than a rare race — Mallory can post a forged
+   * inline-media entry the moment Alice's offer is broadcast, causing
+   * receivers' transcripts to fetch it as `INLINE_MEDIA` before anyone clicks
+   * download on the offer, keeping it seeded until the entry scrolls out.
+   */
   private isProtectedFromPeerRescind = (magnetURI: string) =>
     this.adapters.fileTransfer.isOriginated(magnetURI) ||
-    // Checked against the adapter as well as this room's own transcript: a
-    // direct-message room's images are in a transcript this room cannot see.
-    this.adapters.fileTransfer.isInlineMedia(magnetURI) ||
-    getInlineMediaUris(this.messageLog).some(uri =>
-      isSameMagnetUri(uri, magnetURI)
-    )
+    this.adapters.fileTransfer.getDownloadOrigin(magnetURI) ===
+      DownloadOrigin.INLINE_MEDIA
 
   private handlePeerJoin = (peerId: string) => {
     this.departedPeerIds.delete(peerId)
@@ -1722,8 +1737,8 @@ export class ChatRoom extends EventTarget {
    * The record is shared by every room on the file transfer, so it has to
    * count rooms rather than hold a flag. Otherwise a direct-message room whose
    * transcript lost a magnet would erase it from the record while the group
-   * room still shows it, and the group room would lose the protection the
-   * record gives it (see {@link isProtectedFromPeerRescind}).
+   * room still shows it, and eviction in another room could stop seeding media
+   * still visible here (see {@link stopSeedingEvictedMedia}).
    */
   private syncTrackedInlineMedia = (messageLog: MessageLog) => {
     const shown = new Map<string, string>()
@@ -1820,13 +1835,20 @@ export class ChatRoom extends EventTarget {
    *   it cannot see the offers of, so a DM peer naming that magnet in one entry
    *   and pushing it out with more would end the group's seed. Leaving the group
    *   room still ends all seeding, as {@link shouldStopSeedingOffer} relies on.
+   * - Beyond media this room sent itself, eviction only stops torrents this
+   *   client downloaded as inline media, so evicting a forged inline-media entry
+   *   cannot stop a torrent that entered through a file offer.
    */
   private mayStopSeedingOnEviction = (magnetURI: string) => {
     if (this.sentInlineMediaKeys.has(getMagnetKey(magnetURI))) return true
 
     if (this.isDirectMessageRoom) return false
 
-    return !this.adapters.fileTransfer.isOriginated(magnetURI)
+    return (
+      !this.adapters.fileTransfer.isOriginated(magnetURI) &&
+      this.adapters.fileTransfer.getDownloadOrigin(magnetURI) ===
+        DownloadOrigin.INLINE_MEDIA
+    )
   }
 
   /** Whether this client or a present peer has an offer standing for a magnet. */

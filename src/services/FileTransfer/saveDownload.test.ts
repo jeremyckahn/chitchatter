@@ -2,6 +2,8 @@ import { Readable } from 'node:stream'
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import { DownloadOrigin } from 'core/adapters/types'
+
 import {
   blobUrlRevokeDelayMs,
   DownloadSaveStrategy,
@@ -225,6 +227,7 @@ describe('downloadAndSaveFiles', () => {
     })
 
     expect(download).toHaveBeenCalledWith(magnetURI, fileKey, {
+      origin: DownloadOrigin.FILE_OFFER,
       doSave: true,
       onProgress,
     })
@@ -248,6 +251,7 @@ describe('downloadAndSaveFiles', () => {
     })
 
     expect(download).toHaveBeenCalledWith(magnetURI, fileKey, {
+      origin: DownloadOrigin.FILE_OFFER,
       doSave: false,
       onProgress,
     })
@@ -264,7 +268,10 @@ describe('downloadAndSaveFiles', () => {
     expect(download).toHaveBeenCalledWith(
       magnetURI,
       fileKey,
-      expect.objectContaining({ doSave: true })
+      expect.objectContaining({
+        origin: DownloadOrigin.FILE_OFFER,
+        doSave: true,
+      })
     )
   })
 
@@ -280,7 +287,10 @@ describe('downloadAndSaveFiles', () => {
     expect(download).toHaveBeenCalledWith(
       magnetURI,
       fileKey,
-      expect.objectContaining({ doSave: false })
+      expect.objectContaining({
+        origin: DownloadOrigin.FILE_OFFER,
+        doSave: false,
+      })
     )
     expect(capture.saves.map(save => save.fileName)).toEqual(['secret.txt'])
     capture.stop()
