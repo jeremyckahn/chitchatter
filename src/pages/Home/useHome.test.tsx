@@ -134,6 +134,203 @@ describe('useHome Hook', () => {
     expect(navigate).toHaveBeenCalledWith(`/private/${result.current.roomName}`)
   })
 
+  // handleRoomNameChange only reads `event.target.value`, so an object with
+  // just that property stands in for the input's change event.
+  const roomNameChangeEvent = (value: string) =>
+    ({ target: { value } }) as React.ChangeEvent<HTMLInputElement>
+
+  const joinHandlers = [
+    ['handleJoinPublicRoomClick', 'public'],
+    ['handleJoinPrivateRoomClick', 'private'],
+  ] as const
+
+  describe.each(joinHandlers)('%s', (joinHandler, roomType) => {
+    it.each([
+      ['team #1', 'team%20%231'],
+      ['what?', 'what%3F'],
+      ['100%', '100%25'],
+      ['a/b', 'a%2Fb'],
+    ])(
+      'should encode the room name %j as one path segment',
+      (roomName, encodedRoomName) => {
+        const navigate = vi.fn()
+
+        ;(useNavigate as Mock).mockReturnValue(navigate)
+
+        const { result } = renderHook(() => useHome(), {
+          wrapper: MockShellContextProvider,
+        })
+
+        act(() => {
+          result.current.setRoomName(roomName)
+        })
+
+        act(() => {
+          result.current[joinHandler]()
+        })
+
+        expect(navigate).toHaveBeenCalledWith(`/${roomType}/${encodedRoomName}`)
+      }
+    )
+  })
+
+  it('should decode the room name from a pasted room link', () => {
+    const navigate = vi.fn()
+
+    ;(useNavigate as Mock).mockReturnValue(navigate)
+
+    const { result } = renderHook(() => useHome(), {
+      wrapper: MockShellContextProvider,
+    })
+
+    act(() => {
+      result.current.handleRoomNameChange(
+        roomNameChangeEvent('http://localhost:3000/public/team%20%231')
+      )
+    })
+
+    expect(result.current.roomName).toBe('team #1')
+
+    act(() => {
+      result.current.handleJoinPublicRoomClick()
+    })
+
+    expect(navigate).toHaveBeenCalledWith('/public/team%20%231')
+  })
+
+  it.each([
+    [
+      'handleJoinPrivateRoomClick',
+      'http://localhost:3000/private/room#secret=abc',
+    ],
+    ['handleJoinPublicRoomClick', 'http://localhost:3000/public/room?embed=1'],
+  ] as const)(
+    'should drop the query and fragment of a pasted link when joining with %s',
+    (joinHandler, link) => {
+      const navigate = vi.fn()
+
+      ;(useNavigate as Mock).mockReturnValue(navigate)
+
+      const { result } = renderHook(() => useHome(), {
+        wrapper: MockShellContextProvider,
+      })
+
+      act(() => {
+        result.current.handleRoomNameChange(roomNameChangeEvent(link))
+      })
+
+      expect(result.current.roomName).toBe('room')
+
+      act(() => {
+        result.current[joinHandler]()
+      })
+
+      expect(navigate).toHaveBeenCalledWith(
+        joinHandler === 'handleJoinPrivateRoomClick'
+          ? '/private/room'
+          : '/public/room'
+      )
+    }
+  )
+
+  it.each([
+    ['a trailing slash', 'http://localhost:3000/public/room/'],
+    ['extra path segments', 'http://localhost:3000/public/room/extra'],
+  ])(
+    'should only take the first path segment of a pasted link with %s',
+    (_description, link) => {
+      const navigate = vi.fn()
+
+      ;(useNavigate as Mock).mockReturnValue(navigate)
+
+      const { result } = renderHook(() => useHome(), {
+        wrapper: MockShellContextProvider,
+      })
+
+      act(() => {
+        result.current.handleRoomNameChange(roomNameChangeEvent(link))
+      })
+
+      expect(result.current.roomName).toBe('room')
+
+      act(() => {
+        result.current.handleJoinPublicRoomClick()
+      })
+
+      expect(navigate).toHaveBeenCalledWith('/public/room')
+    }
+  )
+
+  it.each([
+    ['http://localhost:3000/public/a%2Fb', 'a/b'],
+    ['http://localhost:3000/public/a%252Fb', 'a/b'],
+  ])(
+    'should read the pasted link %s as the room its page would open',
+    (link, expectedRoomName) => {
+      const navigate = vi.fn()
+
+      ;(useNavigate as Mock).mockReturnValue(navigate)
+
+      const { result } = renderHook(() => useHome(), {
+        wrapper: MockShellContextProvider,
+      })
+
+      act(() => {
+        result.current.handleRoomNameChange(roomNameChangeEvent(link))
+      })
+
+      // React Router gives the room page `a/b` as the roomId for both links
+      expect(result.current.roomName).toBe(expectedRoomName)
+      expect(result.current.isRoomNameValid).toBe(true)
+
+      act(() => {
+        result.current.handleJoinPublicRoomClick()
+      })
+
+      expect(navigate).toHaveBeenCalledWith('/public/a%2Fb')
+    }
+  )
+
+  it('should keep a pasted room link name that is not valid percent-encoding', () => {
+    const { result } = renderHook(() => useHome(), {
+      wrapper: MockShellContextProvider,
+    })
+
+    act(() => {
+      result.current.handleRoomNameChange(
+        roomNameChangeEvent('http://localhost:3000/public/100%')
+      )
+    })
+
+    expect(result.current.roomName).toBe('100%')
+  })
+
+  it('should not treat a link to another site as a room link', () => {
+    const { result } = renderHook(() => useHome(), {
+      wrapper: MockShellContextProvider,
+    })
+
+    const link = 'https://example.com/public/room#secret=abc'
+
+    act(() => {
+      result.current.handleRoomNameChange(roomNameChangeEvent(link))
+    })
+
+    expect(result.current.roomName).toBe(link)
+  })
+
+  it('should not decode a room name that was typed rather than pasted', () => {
+    const { result } = renderHook(() => useHome(), {
+      wrapper: MockShellContextProvider,
+    })
+
+    act(() => {
+      result.current.handleRoomNameChange(roomNameChangeEvent('team%20one'))
+    })
+
+    expect(result.current.roomName).toBe('team%20one')
+  })
+
   it('should set showEmbedCode to true when handleGetEmbedCodeClick is called', () => {
     const { result } = renderHook(() => useHome(), {
       wrapper: MockShellContextProvider,

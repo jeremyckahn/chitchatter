@@ -37,7 +37,11 @@ export const EmbedCodeDialog = ({
   handleEmbedCodeWindowClose,
   roomName,
 }: EmbedCodeDialogProps) => {
-  const iframeSrc = new URL(`${packageHomepage}public/${roomName}`)
+  // Encoded so that characters such as `#`, `?` and `/` stay part of the room
+  // name rather than ending the path segment.
+  const iframeSrc = new URL(
+    `${packageHomepage}public/${encodeURIComponent(roomName)}`
+  )
 
   iframeSrc.search = new URLSearchParams({ embed: '1' }).toString()
 
