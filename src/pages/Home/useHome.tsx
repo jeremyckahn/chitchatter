@@ -5,14 +5,19 @@ import { RoomNameGenerator, RoomNameType } from 'core/config/roomNames'
 import { routerType } from 'config/router'
 import { RouterType } from 'models/router'
 
-type RoomType = 'public' | 'private'
+enum RoomType {
+  PUBLIC = 'public',
+  PRIVATE = 'private',
+}
 
 /**
  * Matches the room segment of a room route. Only the first segment after the
  * room type is the room name, so a trailing slash or extra segments in a
  * pasted link don't become part of it.
  */
-const rRoomRoutePath = /^\/(?:public|private)\/([^/]+)/
+const rRoomRoutePath = new RegExp(
+  `^/(?:${Object.values(RoomType).join('|')})/([^/]+)`
+)
 
 /**
  * Decodes a room link's path segment the way React Router builds the
@@ -29,21 +34,13 @@ const decodeRoomPathSegment = (segment: string): string => {
   }
 }
 
-interface RoomLink {
-  roomName: string
-  /**
-   * The link's query and fragment, such as a private room's `#secret=…` or
-   * `?embed=1`. They are kept when the room is joined, as they were before
-   * the room name was encoded.
-   */
-  suffix: string
-}
-
 /**
- * Reads the room name, query and fragment from a link to a room on this site.
- * Returns `null` for anything that isn't such a link.
+ * Reads the room name from a link to a room on this site. The link's query and
+ * fragment, such as a private room's `#secret=…`, are dropped: only the name
+ * goes into the room name field. Returns `null` for anything that isn't such a
+ * link.
  */
-const parseRoomLink = (value: string): RoomLink | null => {
+const parseRoomNameFromLink = (value: string): string | null => {
   let url: URL
 
   try {
@@ -54,26 +51,17 @@ const parseRoomLink = (value: string): RoomLink | null => {
 
   if (url.origin !== window.location.origin) return null
 
-  let path: string
-  let suffix: string
+  // With the hash router, the route is in the fragment, e.g.
+  // `#/private/room?embed=1#secret=…`; the room name ends at its `?` or `#`.
+  const path =
+    routerType === RouterType.HASH
+      ? url.hash.replace(/^#/, '').split(/[?#]/)[0]
+      : url.pathname
+  const encodedRoomName = path?.match(rRoomRoutePath)?.[1]
 
-  if (routerType === RouterType.HASH) {
-    // The route is in the fragment, e.g. `#/private/room?embed=1#secret=…`
-    const route = url.hash.replace(/^#/, '')
-    const routeEnd = route.search(/[?#]/)
-
-    path = routeEnd === -1 ? route : route.slice(0, routeEnd)
-    suffix = routeEnd === -1 ? '' : route.slice(routeEnd)
-  } else {
-    path = url.pathname
-    suffix = `${url.search}${url.hash}`
-  }
-
-  const encodedRoomName = path.match(rRoomRoutePath)?.[1]
-
-  if (encodedRoomName === undefined) return null
-
-  return { roomName: decodeRoomPathSegment(encodedRoomName), suffix }
+  return encodedRoomName === undefined
+    ? null
+    : decodeRoomPathSegment(encodedRoomName)
 }
 
 /**
@@ -84,16 +72,6 @@ const parseRoomLink = (value: string): RoomLink | null => {
 const toRoomPathSegment = (roomName: string): string =>
   encodeURIComponent(roomName)
 
-/**
- * React Router turns `%2F` in a route param into `/`, so a room page never
- * gets a `roomId` containing `%2F`: a typed name containing it would join the
- * same room as the name with `/` in its place. Such names are rejected
- * instead.
- */
-const rEncodedSlash = /%2F/
-const roomNameEncodedSlashError =
-  'Room names can’t contain “%2F”: it opens the same room as “/”.'
-
 export const useHome = () => {
   const { setTitle } = useContext(ShellContext)
   const [roomNameType, setRoomNameType] = useState<RoomNameType>(
@@ -102,7 +80,6 @@ export const useHome = () => {
   const [roomName, setRoomName] = useState(() =>
     RoomNameGenerator.generate(roomNameType)
   )
-  const [pastedRoomLink, setPastedRoomLink] = useState<RoomLink | null>(null)
   const [showEmbedCode, setShowEmbedCode] = useState(false)
   const navigate = useNavigate()
 
@@ -112,10 +89,8 @@ export const useHome = () => {
 
   const handleRoomNameChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const { value } = event.target
-    const roomLink = parseRoomLink(value)
 
-    setPastedRoomLink(roomLink)
-    setRoomName(roomLink === null ? value : roomLink.roomName)
+    setRoomName(parseRoomNameFromLink(value) ?? value)
   }
 
   const handleRoomNameTypeChange = (
@@ -136,23 +111,15 @@ export const useHome = () => {
     event.preventDefault()
   }
 
-  const getRoomPath = (roomType: RoomType) => {
-    // A pasted link's query and fragment belong only to the name it was
-    // pasted with, not to a name the user has since edited or regenerated.
-    const suffix =
-      pastedRoomLink !== null && pastedRoomLink.roomName === roomName
-        ? pastedRoomLink.suffix
-        : ''
-
-    return `/${roomType}/${toRoomPathSegment(roomName)}${suffix}`
-  }
+  const getRoomPath = (roomType: RoomType) =>
+    `/${roomType}/${toRoomPathSegment(roomName)}`
 
   const handleJoinPublicRoomClick = () => {
-    navigate(getRoomPath('public'))
+    navigate(getRoomPath(RoomType.PUBLIC))
   }
 
   const handleJoinPrivateRoomClick = () => {
-    navigate(getRoomPath('private'))
+    navigate(getRoomPath(RoomType.PRIVATE))
   }
 
   const handleGetEmbedCodeClick = () => {
@@ -163,10 +130,7 @@ export const useHome = () => {
     setShowEmbedCode(false)
   }
 
-  const roomNameError = rEncodedSlash.test(roomName)
-    ? roomNameEncodedSlashError
-    : undefined
-  const isRoomNameValid = roomName.length > 0 && roomNameError === undefined
+  const isRoomNameValid = roomName.length > 0
 
   return {
     roomName,
@@ -182,6 +146,5 @@ export const useHome = () => {
     handleGetEmbedCodeClick,
     handleEmbedCodeWindowClose,
     isRoomNameValid,
-    roomNameError,
   }
 }

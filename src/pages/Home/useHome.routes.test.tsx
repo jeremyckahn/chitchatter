@@ -1,5 +1,4 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import type { FC, ReactNode } from 'react'
 import {
   MemoryRouter,
   Route,
@@ -7,27 +6,12 @@ import {
   useLocation,
   useParams,
 } from 'react-router-dom'
-import type { ShellContextProps } from 'contexts/ShellContext'
-import { ShellContext } from 'contexts/ShellContext'
 
 import { useHome } from './useHome'
 
 vi.mock('config/router', () => ({
   routerType: 'browser',
 }))
-
-const MockShellContextProvider: FC<{ children: ReactNode }> = ({
-  children,
-}) => {
-  return (
-    // NOTE: Only properties necessary for the tests are mocked
-    <ShellContext.Provider
-      value={{ setTitle: vi.fn() } as unknown as ShellContextProps}
-    >
-      {children}
-    </ShellContext.Provider>
-  )
-}
 
 const HomeHarness = () => {
   const {
@@ -64,16 +48,16 @@ const RoomProbe = () => {
 }
 
 const renderApp = (initialPath = '/') =>
+  // No ShellContext provider: `useHome` only calls `setTitle`, and the
+  // context's default value provides a no-op one.
   render(
-    <MockShellContextProvider>
-      <MemoryRouter initialEntries={[initialPath]}>
-        <Routes>
-          <Route path="/" element={<HomeHarness />} />
-          <Route path="/public/:roomId" element={<RoomProbe />} />
-          <Route path="/private/:roomId" element={<RoomProbe />} />
-        </Routes>
-      </MemoryRouter>
-    </MockShellContextProvider>
+    <MemoryRouter initialEntries={[initialPath]}>
+      <Routes>
+        <Route path="/" element={<HomeHarness />} />
+        <Route path="/public/:roomId" element={<RoomProbe />} />
+        <Route path="/private/:roomId" element={<RoomProbe />} />
+      </Routes>
+    </MemoryRouter>
   )
 
 const joinRoom = (value: string, button: string) => {
@@ -107,14 +91,14 @@ describe('useHome room routes', () => {
     }
   )
 
-  it('should keep the secret of a pasted password link in the hash', () => {
+  it('should not carry the fragment of a pasted password link over', () => {
     joinRoom(
       `${window.location.origin}/private/room#secret=abc`,
       'Join private room'
     )
 
     expect(screen.getByTestId('room-id').textContent).toBe('room')
-    expect(screen.getByTestId('hash').textContent).toBe('#secret=abc')
+    expect(screen.getByTestId('hash').textContent).toBe('')
   })
 
   it('should join the linked room when a pasted link has a trailing slash', () => {

@@ -54,7 +54,6 @@ export function Home({ userId }: HomeProps) {
     handleGetEmbedCodeClick,
     handleEmbedCodeWindowClose,
     isRoomNameValid,
-    roomNameError,
   } = useHome()
 
   const handleIsEnhancedConnectivityEnabledChange = (
@@ -108,8 +107,6 @@ export function Home({ userId }: HomeProps) {
               variant="outlined"
               value={roomName}
               onChange={handleRoomNameChange}
-              error={roomNameError !== undefined}
-              helperText={roomNameError}
               InputProps={{
                 endAdornment: (
                   <IconButton

@@ -174,32 +174,6 @@ describe('useHome Hook', () => {
     )
   })
 
-  it('should reject a typed room name that contains %2F', () => {
-    const { result } = renderHook(() => useHome(), {
-      wrapper: MockShellContextProvider,
-    })
-
-    act(() => {
-      result.current.handleRoomNameChange(roomNameChangeEvent('a%2Fb'))
-    })
-
-    expect(result.current.isRoomNameValid).toBe(false)
-    expect(result.current.roomNameError).toBeDefined()
-  })
-
-  it('should accept a typed room name that contains a slash', () => {
-    const { result } = renderHook(() => useHome(), {
-      wrapper: MockShellContextProvider,
-    })
-
-    act(() => {
-      result.current.handleRoomNameChange(roomNameChangeEvent('a/b'))
-    })
-
-    expect(result.current.isRoomNameValid).toBe(true)
-    expect(result.current.roomNameError).toBeUndefined()
-  })
-
   it('should decode the room name from a pasted room link', () => {
     const navigate = vi.fn()
 
@@ -224,79 +198,40 @@ describe('useHome Hook', () => {
     expect(navigate).toHaveBeenCalledWith('/public/team%20%231')
   })
 
-  it('should keep the fragment of a pasted password link when joining', () => {
-    const navigate = vi.fn()
+  it.each([
+    [
+      'handleJoinPrivateRoomClick',
+      'http://localhost:3000/private/room#secret=abc',
+    ],
+    ['handleJoinPublicRoomClick', 'http://localhost:3000/public/room?embed=1'],
+  ] as const)(
+    'should drop the query and fragment of a pasted link when joining with %s',
+    (joinHandler, link) => {
+      const navigate = vi.fn()
 
-    ;(useNavigate as Mock).mockReturnValue(navigate)
+      ;(useNavigate as Mock).mockReturnValue(navigate)
 
-    const { result } = renderHook(() => useHome(), {
-      wrapper: MockShellContextProvider,
-    })
+      const { result } = renderHook(() => useHome(), {
+        wrapper: MockShellContextProvider,
+      })
 
-    act(() => {
-      result.current.handleRoomNameChange(
-        roomNameChangeEvent('http://localhost:3000/private/room#secret=abc')
+      act(() => {
+        result.current.handleRoomNameChange(roomNameChangeEvent(link))
+      })
+
+      expect(result.current.roomName).toBe('room')
+
+      act(() => {
+        result.current[joinHandler]()
+      })
+
+      expect(navigate).toHaveBeenCalledWith(
+        joinHandler === 'handleJoinPrivateRoomClick'
+          ? '/private/room'
+          : '/public/room'
       )
-    })
-
-    expect(result.current.roomName).toBe('room')
-
-    act(() => {
-      result.current.handleJoinPrivateRoomClick()
-    })
-
-    expect(navigate).toHaveBeenCalledWith('/private/room#secret=abc')
-  })
-
-  it('should keep the query of a pasted room link when joining', () => {
-    const navigate = vi.fn()
-
-    ;(useNavigate as Mock).mockReturnValue(navigate)
-
-    const { result } = renderHook(() => useHome(), {
-      wrapper: MockShellContextProvider,
-    })
-
-    act(() => {
-      result.current.handleRoomNameChange(
-        roomNameChangeEvent('http://localhost:3000/public/room?embed=1')
-      )
-    })
-
-    expect(result.current.roomName).toBe('room')
-
-    act(() => {
-      result.current.handleJoinPublicRoomClick()
-    })
-
-    expect(navigate).toHaveBeenCalledWith('/public/room?embed=1')
-  })
-
-  it('should drop the pasted link fragment once the room name is edited', () => {
-    const navigate = vi.fn()
-
-    ;(useNavigate as Mock).mockReturnValue(navigate)
-
-    const { result } = renderHook(() => useHome(), {
-      wrapper: MockShellContextProvider,
-    })
-
-    act(() => {
-      result.current.handleRoomNameChange(
-        roomNameChangeEvent('http://localhost:3000/private/room#secret=abc')
-      )
-    })
-
-    act(() => {
-      result.current.handleRoomNameChange(roomNameChangeEvent('room2'))
-    })
-
-    act(() => {
-      result.current.handleJoinPrivateRoomClick()
-    })
-
-    expect(navigate).toHaveBeenCalledWith('/private/room2')
-  })
+    }
+  )
 
   it.each([
     ['a trailing slash', 'http://localhost:3000/public/room/'],
