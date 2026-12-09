@@ -85,6 +85,14 @@ describe('PrivateRoom', () => {
     expect(screen.queryByTestId('room')).not.toBeInTheDocument()
   })
 
+  test('offers a generated passphrase when the link carries no secret', () => {
+    renderPrivateRoom()
+
+    expect(
+      screen.getByRole('button', { name: 'Generate passphrase' })
+    ).toBeInTheDocument()
+  })
+
   test('joins with the secret derived from the typed password', async () => {
     renderPrivateRoom()
 
@@ -113,6 +121,19 @@ describe('PrivateRoom', () => {
     expect(await screen.findByText(invalidLinkNotice)).toBeInTheDocument()
     expect(screen.getByLabelText('Password')).toBeInTheDocument()
     expect(screen.queryByTestId('room')).not.toBeInTheDocument()
+  })
+
+  test('does not offer a generated passphrase after an unreadable link', async () => {
+    vi.mocked(encryption.resolveRoomLinkSecret).mockResolvedValue(undefined)
+
+    renderPrivateRoom('#secret=garbage')
+
+    // Regression: a peer following a link was offered a new password, which
+    // would have left them alone in the room with no error shown.
+    expect(await screen.findByText(invalidLinkNotice)).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Generate passphrase' })
+    ).not.toBeInTheDocument()
   })
 
   test('falls back to the password prompt when a link cannot be resolved', async () => {

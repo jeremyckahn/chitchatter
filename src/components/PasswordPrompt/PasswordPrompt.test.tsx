@@ -7,6 +7,7 @@ import { PASSPHRASE_WORD_COUNT } from 'core/crypto/passphrase'
 import { progressIndicatorDelay } from 'hooks/useDelayedFlag'
 
 import {
+  passphraseGeneratorHint,
   PasswordPrompt,
   unlockFailedMessage,
   weakPasswordMessage,
@@ -23,9 +24,14 @@ const createDeferred = () => {
   return { promise, resolve, reject }
 }
 
+interface RenderPromptOptions {
+  notice?: string
+  showPassphraseGenerator?: boolean
+}
+
 const renderPrompt = (
   onPasswordEntered: (password: string) => Promise<void>,
-  notice?: string
+  { notice, showPassphraseGenerator = true }: RenderPromptOptions = {}
 ) =>
   render(
     <MemoryRouter>
@@ -33,6 +39,7 @@ const renderPrompt = (
         isOpen
         onPasswordEntered={onPasswordEntered}
         notice={notice}
+        showPassphraseGenerator={showPassphraseGenerator}
       />
     </MemoryRouter>
   )
@@ -196,8 +203,31 @@ describe('PasswordPrompt', () => {
     expect(screen.queryByText(weakPasswordMessage)).not.toBeInTheDocument()
   })
 
+  test('says the generator is only for new rooms', () => {
+    renderPrompt(async () => {})
+
+    expect(
+      screen.getByRole('button', { name: 'Generate passphrase' })
+    ).toHaveAccessibleDescription(passphraseGeneratorHint)
+  })
+
+  test('offers no generator unless asked to', () => {
+    render(
+      <MemoryRouter>
+        <PasswordPrompt isOpen onPasswordEntered={async () => {}} />
+      </MemoryRouter>
+    )
+
+    expect(
+      screen.queryByRole('button', { name: 'Generate passphrase' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText(passphraseGeneratorHint)).not.toBeInTheDocument()
+  })
+
   test('shows a notice when one is given', () => {
-    renderPrompt(async () => {}, 'This room link could not be read.')
+    renderPrompt(async () => {}, {
+      notice: 'This room link could not be read.',
+    })
 
     expect(
       screen.getByText('This room link could not be read.')

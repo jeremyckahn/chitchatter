@@ -26,6 +26,31 @@ test.describe('Accessibility', () => {
     expect(seriousViolations).toEqual([])
   })
 
+  test('private room password dialog should not have any automatically detectable accessibility issues', async ({
+    page,
+  }) => {
+    await page.goto(`/private/e2e-a11y-${Date.now()}`)
+
+    // Show everything the dialog can show at once: the weak password warning
+    // and the passphrase generator with its hint.
+    await page.getByRole('textbox', { name: 'Password' }).fill('sunshine42')
+    await expect(page.getByText(/This password looks weak/)).toBeVisible()
+    await expect(
+      page.getByRole('button', { name: 'Generate passphrase' })
+    ).toBeVisible()
+
+    const accessibilityScanResults = await new AxeBuilder({ page })
+      .include('[role="dialog"]')
+      .analyze()
+
+    const seriousViolations = accessibilityScanResults.violations.filter(
+      violation =>
+        violation.impact === 'serious' || violation.impact === 'critical'
+    )
+
+    expect(seriousViolations).toEqual([])
+  })
+
   test('home page should have minimal accessibility violations', async ({
     page,
   }) => {

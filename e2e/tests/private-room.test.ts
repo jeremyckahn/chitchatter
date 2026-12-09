@@ -189,6 +189,61 @@ test.describe('Private rooms', () => {
     await expectConnected(bob, alice)
   })
 
+  test('a generated passphrase connects peers who share it', async ({
+    browser,
+  }) => {
+    test.setTimeout(90_000)
+    const roomId = `e2e-${randomUUID()}`
+    const alice = await newPeer(browser, contexts)
+    const bob = await newPeer(browser, contexts)
+
+    await alice.goto(roomLink(roomId))
+    await alice.getByRole('button', { name: 'Generate passphrase' }).click()
+
+    // The passphrase is shown in clear text so it can be copied and sent to
+    // the other peers out of band.
+    const passwordField = alice.getByRole('textbox', { name: 'Password' })
+
+    await expect(passwordField).toHaveAttribute('type', 'text')
+    const passphrase = await passwordField.inputValue()
+
+    expect(passphrase).toMatch(/^\p{L}+(-\p{L}+){5}$/u)
+    await expect(alice.getByText(/This password looks weak/)).toBeHidden()
+
+    await alice.getByRole('button', { name: 'Submit' }).click()
+    await expect(getMessageInput(alice)).toBeVisible({ timeout: 15_000 })
+
+    await joinWithPassword(bob, roomId, passphrase)
+
+    await expectConnected(alice, bob)
+    await expectConnected(bob, alice)
+  })
+
+  test('a weak password is warned about but still connects peers', async ({
+    browser,
+  }) => {
+    test.setTimeout(90_000)
+    const roomId = `e2e-${randomUUID()}`
+    const weakPassword = 'sunshine42'
+    const alice = await newPeer(browser, contexts)
+    const bob = await newPeer(browser, contexts)
+
+    for (const page of [alice, bob]) {
+      await page.goto(roomLink(roomId))
+      await page.getByRole('textbox', { name: 'Password' }).fill(weakPassword)
+      await expect(page.getByText(/This password looks weak/)).toBeVisible()
+
+      const submitButton = page.getByRole('button', { name: 'Submit' })
+
+      await expect(submitButton).toBeEnabled()
+      await submitButton.click()
+      await expect(getMessageInput(page)).toBeVisible({ timeout: 15_000 })
+    }
+
+    await expectConnected(alice, bob)
+    await expectConnected(bob, alice)
+  })
+
   test('peers that enter different passwords stay apart', async ({
     browser,
   }) => {
@@ -404,6 +459,11 @@ test.describe('Private rooms', () => {
       page.getByText("This room link couldn't be read.", { exact: false })
     ).toBeVisible({ timeout: 15_000 })
     await expect(page.getByRole('textbox', { name: 'Password' })).toBeVisible()
+    // The peer is joining a room that already has a password, so a new one
+    // would leave them alone in it.
+    await expect(
+      page.getByRole('button', { name: 'Generate passphrase' })
+    ).toBeHidden()
   })
 
   test('the share dialog refuses a wrong password', async ({ page }) => {

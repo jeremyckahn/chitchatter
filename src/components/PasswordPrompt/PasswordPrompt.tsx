@@ -19,6 +19,7 @@ import DialogContent from '@mui/material/DialogContent'
 import DialogContentText from '@mui/material/DialogContentText'
 import DialogTitle from '@mui/material/DialogTitle'
 import Tooltip from '@mui/material/Tooltip'
+import Typography from '@mui/material/Typography'
 import Visibility from '@mui/icons-material/Visibility'
 import VisibilityOff from '@mui/icons-material/VisibilityOff'
 
@@ -35,6 +36,11 @@ export const unlockFailedMessage = "Couldn't unlock the room. Please try again."
 export const weakPasswordMessage =
   "This password looks weak: anyone who sees the room's connection traffic could guess it offline."
 
+export const passphraseGeneratorHint =
+  'Only for starting a new room: send the passphrase to the people you invite. If you are joining a room, enter the password you were given instead.'
+
+const passphraseGeneratorHintId = 'password-prompt-generator-hint'
+
 interface PasswordPromptProps {
   isOpen: boolean
   /**
@@ -45,12 +51,19 @@ interface PasswordPromptProps {
   onPasswordEntered: (password: string) => Promise<void>
   /** Context shown above the form, e.g. why a room link wasn't enough. */
   notice?: string
+  /**
+   * Offers to fill the field with a generated passphrase. Leave it off where
+   * the user must be joining an existing room, since a new password would
+   * leave them alone in it with no error shown.
+   */
+  showPassphraseGenerator?: boolean
 }
 
 export const PasswordPrompt = ({
   isOpen,
   onPasswordEntered,
   notice,
+  showPassphraseGenerator = false,
 }: PasswordPromptProps) => {
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -192,13 +205,25 @@ export const PasswordPrompt = ({
               {weakPasswordMessage}
             </Alert>
           )}
-          <Button
-            onClick={handleGeneratePassphraseClick}
-            disabled={isUnlocking}
-            sx={{ mt: 1 }}
-          >
-            Generate passphrase
-          </Button>
+          {showPassphraseGenerator && (
+            <>
+              <Button
+                onClick={handleGeneratePassphraseClick}
+                disabled={isUnlocking}
+                aria-describedby={passphraseGeneratorHintId}
+                sx={{ mt: 1 }}
+              >
+                Generate passphrase
+              </Button>
+              <Typography
+                id={passphraseGeneratorHintId}
+                variant="body2"
+                color="text.secondary"
+              >
+                {passphraseGeneratorHint}
+              </Typography>
+            </>
+          )}
         </DialogContent>
         <DialogActions>
           {!isEmbedded && (

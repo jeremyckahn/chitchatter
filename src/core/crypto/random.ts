@@ -48,3 +48,42 @@ export const pickSecureRandom = <T>(items: readonly T[]): T => {
 
   return item
 }
+
+/**
+ * Picks `count` different items uniformly at random, in random order, with a
+ * partial Fisher-Yates shuffle. Throws when the list has fewer than `count`
+ * items.
+ */
+export const pickDistinctSecureRandom = <T>(
+  items: readonly T[],
+  count: number
+): T[] => {
+  if (!Number.isInteger(count) || count < 0) {
+    throw new RangeError(`Cannot pick ${count} items`)
+  }
+
+  if (count > items.length) {
+    throw new RangeError(
+      `Cannot pick ${count} different items from a list of ${items.length}`
+    )
+  }
+
+  const pool = [...items]
+
+  for (let index = 0; index < count; index++) {
+    const swapIndex = index + getSecureRandomIndex(pool.length - index)
+    const picked = pool[swapIndex]
+    const displaced = pool[index]
+
+    // Both indices are below `pool.length`: `index < count <= pool.length`,
+    // and `swapIndex` is `index` plus an offset below `pool.length - index`.
+    if (picked === undefined || displaced === undefined) {
+      throw new Error('Shuffle index out of range')
+    }
+
+    pool[index] = picked
+    pool[swapIndex] = displaced
+  }
+
+  return pool.slice(0, count)
+}
