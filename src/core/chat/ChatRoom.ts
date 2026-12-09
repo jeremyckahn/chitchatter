@@ -251,6 +251,25 @@ export class ChatRoom extends EventTarget {
     new Map()
 
   /**
+   * What each peer that is connected but not listed yet is owed once it is
+   * (see {@link greetPeer}): the ids of the history it would have been handed
+   * on connecting, and our own messages sent since, oldest first (see
+   * {@link sendOwnMessage}). A peer keeps its entry until the hand-over has
+   * finished, so that what we send meanwhile joins the end of the queue
+   * rather than overtaking it.
+   */
+  private messagesForUnlistedPeers: Map<
+    string,
+    {
+      historyIds: ReadonlySet<string>
+      queued: Array<UnsentMessage | UnsentInlineMedia>
+    }
+  > = new Map()
+
+  /** The peers whose queue {@link handOverQueuedMessages} is sending. */
+  private peersBeingHandedOver: Set<string> = new Set()
+
+  /**
    * The messages each peer sent while its identity check was running, by the
    * author they were attributed to, so that they take on the verdict once it
    * lands: see {@link settleMessagesAwaitingVerdict}.
@@ -454,6 +473,8 @@ export class ChatRoom extends EventTarget {
     }
 
     this.heldMessages.clear()
+    this.messagesForUnlistedPeers.clear()
+    this.peersBeingHandedOver.clear()
     this.messagesAwaitingVerdict.clear()
     this.pendingBackfill = null
 
@@ -567,7 +588,7 @@ export class ChatRoom extends EventTarget {
     this.appendToMessageLog(unsentMessage)
 
     try {
-      await this.sendToRecipients(this.senders?.message, unsentMessage)
+      await this.sendOwnMessage(this.senders?.message, unsentMessage)
       this.markOwnMessageDelivered(unsentMessage.id)
     } catch (error) {
       this.reportError(error, ChatRoomErrorContext.SEND_MESSAGE)
@@ -608,7 +629,7 @@ export class ChatRoom extends EventTarget {
 
       this.appendToMessageLog(unsentInlineMedia)
 
-      await this.sendToRecipients(this.senders?.inlineMedia, unsentInlineMedia)
+      await this.sendOwnMessage(this.senders?.inlineMedia, unsentInlineMedia)
       this.markOwnMessageDelivered(unsentInlineMedia.id)
     } catch (error) {
       this.reportError(error, ChatRoomErrorContext.SEND_INLINE_MEDIA)
@@ -1494,6 +1515,18 @@ export class ChatRoom extends EventTarget {
 
   private handlePeerJoin = (peerId: string) => {
     this.departedPeerIds.delete(peerId)
+
+    if (
+      !this.isDirectMessageRoom &&
+      !this.isRecipient(peerId) &&
+      !this.messagesForUnlistedPeers.has(peerId)
+    ) {
+      this.messagesForUnlistedPeers.set(peerId, {
+        historyIds: new Set(this.messageLog.map(({ id }) => id)),
+        queued: [],
+      })
+    }
+
     this.emit(ChatRoomEvent.PEER_JOIN, { peerId })
 
     void this.greetPeer(peerId)
@@ -1516,10 +1549,16 @@ export class ChatRoom extends EventTarget {
    * history and the file offer wait until it is a recipient (see
    * {@link isRecipient}), which in a group room means listed. The trigger that
    * lists a peer runs this again, so whichever of the two comes second finds
-   * the peer listed and hands them over.
+   * the peer listed and hands them over, followed by the messages we sent
+   * while it was connected but not listed (see {@link sendOwnMessage}).
    */
   private greetPeer = async (peerId: string) => {
     const isOwedRoomContent = this.isRecipient(peerId)
+    // A peer listed after it connected is handed the history as it stood when
+    // it connected, as it was before it had to be listed first. What was said
+    // since reaches it live from whoever said it, and would otherwise arrive
+    // twice.
+    const historyIds = this.messagesForUnlistedPeers.get(peerId)?.historyIds
 
     try {
       // Sent concurrently, so that exporting our public key for the first time
@@ -1536,6 +1575,7 @@ export class ChatRoom extends EventTarget {
           : this.senders?.transcript(
               this.messageLog
                 .filter(isMessageReceived)
+                .filter(({ id }) => historyIds?.has(id) ?? true)
                 .map(withoutAuthorVerification),
               { target: peerId }
             ),
@@ -1551,8 +1591,43 @@ export class ChatRoom extends EventTarget {
             )
           : Promise.resolve(),
       ])
+
+      if (isOwedRoomContent) await this.handOverQueuedMessages(peerId)
     } catch (error) {
       this.reportError(error, ChatRoomErrorContext.GREET_PEER)
+    }
+  }
+
+  /**
+   * Sends a newly listed peer the messages kept for it while it was not, in
+   * order, then sends it everything else directly. What we send while this
+   * runs joins the end of the queue, so nothing overtakes the older messages.
+   */
+  private handOverQueuedMessages = async (peerId: string) => {
+    const owed = this.messagesForUnlistedPeers.get(peerId)
+
+    if (!owed || this.peersBeingHandedOver.has(peerId)) return
+
+    const { queued } = owed
+
+    this.peersBeingHandedOver.add(peerId)
+
+    try {
+      for (
+        let message = queued.shift();
+        message && this.isRecipient(peerId);
+        message = queued.shift()
+      ) {
+        await (isInlineMedia(message)
+          ? this.senders?.inlineMedia(message, { target: peerId })
+          : this.senders?.message(message, { target: peerId }))
+      }
+    } finally {
+      this.peersBeingHandedOver.delete(peerId)
+
+      if (this.messagesForUnlistedPeers.get(peerId) === owed) {
+        this.messagesForUnlistedPeers.delete(peerId)
+      }
     }
   }
 
@@ -1560,6 +1635,8 @@ export class ChatRoom extends EventTarget {
     this.departedPeerIds.add(peerId)
     this.forgetIdentityClaim(peerId)
     this.heldMessages.delete(peerId)
+    this.messagesForUnlistedPeers.delete(peerId)
+    this.peersBeingHandedOver.delete(peerId)
 
     // A sender that leaves before announcing itself never said who it was, so
     // nothing it handed over can be attributed to it.
@@ -1727,12 +1804,49 @@ export class ChatRoom extends EventTarget {
    */
   private sendToRecipients = async <T extends DataPayload>(
     send: ActionSender<T> | undefined,
-    data: T
+    data: T,
+    recipients: readonly string[] = this.getRecipients()
   ) => {
     if (!send) return
 
-    await Promise.all(
-      this.getRecipients().map(peerId => send(data, { target: peerId }))
+    await Promise.all(recipients.map(peerId => send(data, { target: peerId })))
+  }
+
+  /**
+   * Sends one of our own messages to the room.
+   *
+   * A peer that is connected but not listed yet is kept a copy instead, to be
+   * handed over once it is listed (see {@link greetPeer}). It is usually an
+   * honest peer whose announcement has not landed yet, and it used to be sent
+   * the message straight away and hold it until we were listed: this keeps it
+   * from missing what was said in that gap. As that receiver held, each peer
+   * is kept at most the first {@link heldMessageLimit}, so a peer that never
+   * announces itself costs no more than that, and is never sent any of them.
+   */
+  private sendOwnMessage = async <T extends UnsentMessage | UnsentInlineMedia>(
+    send: ActionSender<T> | undefined,
+    message: T
+  ) => {
+    for (const [peerId, { queued }] of this.messagesForUnlistedPeers) {
+      // Only while it is unlisted: once listed, the queue is being handed
+      // over, and what is added to it is owed in full.
+      if (queued.length >= heldMessageLimit && !this.isRecipient(peerId)) {
+        this.adapters.logger.warn(
+          `Kept no more messages for peer ${peerId}, which has not announced itself`
+        )
+
+        continue
+      }
+
+      queued.push(message)
+    }
+
+    await this.sendToRecipients(
+      send,
+      message,
+      this.getRecipients().filter(
+        peerId => !this.messagesForUnlistedPeers.has(peerId)
+      )
     )
   }
 

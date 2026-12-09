@@ -80,6 +80,12 @@ export interface ReceivedRoomContent {
   messages: string[]
   /** The text messages each transcript handed over, one array per transcript. */
   transcripts: string[][]
+  /**
+   * The live messages and transcripts together, in the order they arrived:
+   * `message:<text>` for a message, `transcript:<its texts as JSON>` for a
+   * transcript.
+   */
+  chatInOrder: string[]
   /** The `type` each received stream's metadata named, in order. */
   streamTypes: string[]
   /**
@@ -162,6 +168,7 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
   const received: ReceivedRoomContent = {
     messages: [],
     transcripts: [],
+    chatInOrder: [],
     streamTypes: [],
     mediaStateChanges: [],
   }
@@ -229,6 +236,7 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
 
   onMessage(({ text }) => {
     received.messages.push(text)
+    received.chatInOrder.push(`message:${text}`)
   })
 
   // Inline media entries carry no text, and are left out.
@@ -238,6 +246,7 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     )
 
     received.transcripts.push(texts)
+    received.chatInOrder.push(`transcript:${JSON.stringify(texts)}`)
   })
 
   // The transport offers every stream to every handler, so one sees them all.
@@ -265,6 +274,7 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     getReceivedRoomContent: (): ReceivedRoomContent => ({
       messages: [...received.messages],
       transcripts: received.transcripts.map(texts => [...texts]),
+      chatInOrder: [...received.chatInOrder],
       streamTypes: [...received.streamTypes],
       mediaStateChanges: [...received.mediaStateChanges],
     }),
