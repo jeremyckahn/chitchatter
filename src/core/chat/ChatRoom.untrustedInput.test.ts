@@ -33,6 +33,8 @@ import {
   Client,
   createClient,
   createDirectMessageRoom,
+  createRawPeer,
+  metadataOf,
   waitFor,
   settle,
   joinAll,
@@ -272,21 +274,22 @@ describe('ChatRoom', () => {
           'the backfill to land'
         )
 
-        const newcomer = new InMemoryTransport(network, 'peer-5')
-        const transcripts: unknown[] = []
-        const [, onTranscript] = newcomer.makeAction<DataPayload>(
-          PeerAction.MESSAGE_TRANSCRIPT,
-          ActionNamespace.GROUP
+        // History is handed over once the newcomer has announced itself.
+        const newcomer = createRawPeer(network, 'peer-5')
+
+        await newcomer.announce(await metadataOf(1))
+
+        const transcripts = () =>
+          newcomer.contentReceived.filter(
+            ({ peerAction }) => peerAction === PeerAction.MESSAGE_TRANSCRIPT
+          )
+
+        await waitFor(
+          () => transcripts().length === 1,
+          'the backfill to arrive'
         )
 
-        onTranscript(transcript => {
-          transcripts.push(transcript)
-        })
-        newcomer.onPeerJoin(PeerHookType.NEW_PEER, () => {})
-
-        await waitFor(() => transcripts.length === 1, 'the backfill to arrive')
-
-        expect(transcripts[0]).toEqual([
+        expect(itemAt(transcripts(), 0).data).toEqual([
           expect.not.objectContaining({ isRelayed: expect.anything() }),
         ])
       })

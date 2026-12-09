@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 import { PropsWithChildren } from 'react'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter as Router, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -9,6 +9,8 @@ import { userSettingsContextStubFactory } from 'test-utils/stubs/settingsContext
 import { mockEncryptionService } from 'test-utils/mocks/mockEncryptionService'
 import { SettingsContext } from 'contexts/SettingsContext'
 import { Time } from 'core/lib/Time'
+import { PeerAction } from 'core/models/network'
+import { ActionNamespace } from 'core/transport/types'
 
 import { Room, RoomProps } from './'
 
@@ -76,11 +78,28 @@ vi.mock('services/FileTransfer', () => ({
   },
 }))
 
+/**
+ * What the room subscribed to each action, so a test can play a peer's part.
+ * Trystero calls a receiver with the data and the sending peer's context.
+ */
+const { actionReceivers } = vi.hoisted(() => ({
+  actionReceivers: new Map<
+    string,
+    (data: unknown, context: { peerId: string }) => void
+  >(),
+}))
+
 vi.mock('@trystero-p2p/torrent', () => ({
   joinRoom: () => ({
-    makeAction: () => ({
+    makeAction: (actionName: string) => ({
       send: mockMessagedSender,
-      onMessage: () => () => {},
+      onMessage: (
+        receiver: (data: unknown, context: { peerId: string }) => void
+      ) => {
+        actionReceivers.set(actionName, receiver)
+
+        return () => {}
+      },
       onReceiveProgress: () => () => {},
     }),
     ping: () => Promise.resolve(0),
@@ -196,7 +215,7 @@ describe('Room', () => {
     expect(fileTransferConstructions).toHaveBeenCalledTimes(1)
   })
 
-  test('message is sent to peers', async () => {
+  test('message is sent to listed peers', async () => {
     render(
       <RouteStub>
         <RoomStub
@@ -205,6 +224,22 @@ describe('Room', () => {
           roomId={mockRoomId}
         />
       </RouteStub>
+    )
+
+    // A peer is listed, and so sent messages, once it announces itself.
+    await act(async () => {
+      actionReceivers.get(
+        `${ActionNamespace.GROUP}.${PeerAction.PEER_METADATA}`
+      )?.(
+        { userId: 'peer-user', customUsername: '', publicKeyString: 'AAAA' },
+        { peerId: 'peer-1' }
+      )
+    })
+    // Listing it is what has the room greet it with the history.
+    await waitFor(() =>
+      expect(mockMessagedSender).toHaveBeenCalledWith([], {
+        target: 'peer-1',
+      })
     )
 
     const sendButton = screen.getByLabelText('Send')
@@ -220,7 +255,7 @@ describe('Room', () => {
         timeSent: mockNowTime,
         id: 'abc123',
       },
-      undefined
+      { target: 'peer-1' }
     )
   })
 })

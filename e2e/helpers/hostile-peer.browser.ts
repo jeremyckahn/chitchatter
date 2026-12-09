@@ -13,6 +13,7 @@ import { trackerUrls } from 'config/trackerUrls'
 import { deriveUserIdFromKey } from 'core/chat/identity'
 import { UserMetadata } from 'core/chat/protocol'
 import { encryption } from 'core/crypto/Encryption'
+import { isRecord } from 'core/lib/type-guards'
 import { PeerAction } from 'core/models/network'
 import {
   FileOfferMetadata,
@@ -22,7 +23,12 @@ import {
 } from 'core/models/chat'
 import { getPeerName } from 'core/names/peerNames'
 import { TrysteroTransport } from 'core/transport/TrysteroTransport'
-import { ActionNamespace, PeerHookType } from 'core/transport/types'
+import {
+  ActionNamespace,
+  DataPayload,
+  PeerHookType,
+  PeerStreamType,
+} from 'core/transport/types'
 import { FileTransferService } from 'services/FileTransfer'
 
 // Mirrors what `Room` builds for the app. If it drifts, the hostile peer never
@@ -63,6 +69,30 @@ export interface OverheardIdentity {
 export interface OwnIdentity {
   userId: string
   peerName: string
+}
+
+/**
+ * Everything the room's peers have sent this one beyond the identity protocol:
+ * what a peer the room does not list must never receive.
+ */
+export interface ReceivedRoomContent {
+  /** The text of each live message, in order. */
+  messages: string[]
+  /** The text messages each transcript handed over, one array per transcript. */
+  transcripts: string[][]
+  /**
+   * The live messages and transcripts together, in the order they arrived:
+   * `message:<text>` for a message, `transcript:<its texts as JSON>` for a
+   * transcript.
+   */
+  chatInOrder: string[]
+  /** The `type` each received stream's metadata named, in order. */
+  streamTypes: string[]
+  /**
+   * The call and share state changes it was told of, as
+   * `<action>:<state as JSON>`, in order.
+   */
+  mediaStateChanges: string[]
 }
 
 /**
@@ -118,8 +148,12 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     PeerAction.PEER_METADATA,
     ActionNamespace.GROUP
   )
-  const [sendMessage] = transport.makeAction<UnsentMessage>(
+  const [sendMessage, onMessage] = transport.makeAction<UnsentMessage>(
     PeerAction.MESSAGE,
+    ActionNamespace.GROUP
+  )
+  const [, onTranscript] = transport.makeAction<ForgedTranscriptEntry[]>(
+    PeerAction.MESSAGE_TRANSCRIPT,
     ActionNamespace.GROUP
   )
 
@@ -131,6 +165,28 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
 
   const offeredFiles: FileReference[] = []
   const inlineMediaFiles: FileReference[] = []
+  const received: ReceivedRoomContent = {
+    messages: [],
+    transcripts: [],
+    chatInOrder: [],
+    streamTypes: [],
+    mediaStateChanges: [],
+  }
+
+  for (const peerAction of [
+    PeerAction.AUDIO_CHANGE,
+    PeerAction.VIDEO_CHANGE,
+    PeerAction.SCREEN_SHARE,
+  ]) {
+    const [, onMediaStateChange] = transport.makeAction<DataPayload>(
+      peerAction,
+      ActionNamespace.GROUP
+    )
+
+    onMediaStateChange(state => {
+      received.mediaStateChanges.push(`${peerAction}:${JSON.stringify(state)}`)
+    })
+  }
 
   let forgedTranscript: ForgedTranscriptEntry[] | undefined
 
@@ -178,6 +234,33 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
       inlineMediaFiles.push(toFileReference(data))
   })
 
+  onMessage(({ text }) => {
+    received.messages.push(text)
+    received.chatInOrder.push(`message:${text}`)
+  })
+
+  // Inline media entries carry no text, and are left out.
+  onTranscript(entries => {
+    const texts = entries.flatMap(entry =>
+      typeof entry['text'] === 'string' ? [entry['text']] : []
+    )
+
+    received.transcripts.push(texts)
+    received.chatInOrder.push(`transcript:${JSON.stringify(texts)}`)
+  })
+
+  // The transport offers every stream to every handler, so one sees them all.
+  transport.onPeerStream(PeerStreamType.AUDIO, (_stream, _peerId, metadata) => {
+    const type =
+      isRecord(metadata) &&
+      'type' in metadata &&
+      typeof metadata['type'] === 'string'
+        ? metadata['type']
+        : 'untyped'
+
+    received.streamTypes.push(type)
+  })
+
   return {
     /** Files other peers have offered, in the order they were seen. */
     getOfferedFiles: () => [...offeredFiles],
@@ -186,6 +269,15 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     getInlineMediaFiles: () => [...inlineMediaFiles],
 
     getPeerCount: () => transport.getPeers().length,
+
+    /** The messages, transcripts and streams other peers have sent it. */
+    getReceivedRoomContent: (): ReceivedRoomContent => ({
+      messages: [...received.messages],
+      transcripts: received.transcripts.map(texts => [...texts]),
+      chatInOrder: [...received.chatInOrder],
+      streamTypes: [...received.streamTypes],
+      mediaStateChanges: [...received.mediaStateChanges],
+    }),
 
     /**
      * Claims `file` as this peer's own file offer, key and all, as a replay
@@ -218,6 +310,24 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
         customUsername,
         peerName: getPeerName(userId),
       })),
+
+    /**
+     * Announces itself honestly, under the user id a key pair of its own
+     * derives, as any client does on connecting. It never answers the identity
+     * challenge that follows, so the room lists it as unverified.
+     */
+    announceSelf: async (): Promise<OwnIdentity> => {
+      const { publicKey } = await encryption.generateKeyPair()
+      const userId = await deriveUserIdFromKey(encryption, publicKey)
+
+      await announce({
+        userId,
+        customUsername: '',
+        publicKeyString: await encryption.stringifyCryptoKey(publicKey),
+      })
+
+      return { userId, peerName: getPeerName(userId) }
+    },
 
     /**
      * Announces itself under `userId`, another user's, with a key pair of its

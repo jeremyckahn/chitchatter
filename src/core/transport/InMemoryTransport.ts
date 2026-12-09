@@ -237,10 +237,9 @@ export class InMemoryTransport implements PeerTransport {
     this.peerJoinHandlers.set(peerHookType, fn)
     this.network.startListening(this.peerId)
 
-    // A handler registered after a connection was already established still
-    // needs to hear about it — the media hooks register theirs well after the
-    // chat core registers its own — but only once, however often it
-    // re-registers.
+    // A handler registered after a connection was already established, such
+    // as one of a second hook type, still needs to hear about it, but only
+    // once, however often it re-registers.
     for (const peerId of alreadyConnected) {
       if (this.announcedJoins.get(peerHookType)?.has(peerId)) continue
 

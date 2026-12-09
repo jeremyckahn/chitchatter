@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { PropsWithChildren, useContext, useMemo } from 'react'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -17,6 +17,7 @@ import {
   ActionNamespace,
   ActionSender,
   DataPayload,
+  PeerHookType,
   PeerRoomAction,
 } from 'core/transport/types'
 import { mockEncryptionService } from 'test-utils/mocks/mockEncryptionService'
@@ -171,12 +172,29 @@ describe('useChatRoomNotifications', () => {
   })
 
   test('alerts the user when a message they sent fails', async () => {
+    const network = createInMemoryNetwork()
     const chatRoom = createRoom(
       undefined,
-      new FailingMessageTransport(createInMemoryNetwork(), 'peer-self')
+      new FailingMessageTransport(network, 'peer-self')
     )
 
     await chatRoom.join()
+
+    // A message is only sent to listed peers, so one has to announce itself
+    // for the failing sender to be called at all.
+    const peer = new InMemoryTransport(network, 'peer-other')
+    const [announce] = peer.makeAction<DataPayload>(
+      PeerAction.PEER_METADATA,
+      ActionNamespace.GROUP
+    )
+
+    peer.onPeerJoin(PeerHookType.NEW_PEER, () => {})
+    await announce({
+      userId: 'other',
+      customUsername: '',
+      publicKeyString: 'AAAA',
+    })
+    await waitFor(() => expect(chatRoom.getPeers()).toHaveLength(1))
 
     const { showAlert } = renderNotifications(chatRoom, false)
 

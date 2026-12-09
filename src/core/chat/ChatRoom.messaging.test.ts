@@ -341,7 +341,15 @@ describe('ChatRoom', () => {
         adapters: createPlatformAdapters(makeIds()),
       })
 
-      await chatRoom.join()
+      // A message goes only to listed peers, so the room needs one for the
+      // broken sender to be called at all.
+      const bob = createClient(network2, 1)
+
+      await Promise.all([chatRoom.join(), bob.chatRoom.join()])
+      await waitFor(
+        () => chatRoom.getPeers().length === 1,
+        'the room to list Bob'
+      )
 
       const onError = vi.fn()
 

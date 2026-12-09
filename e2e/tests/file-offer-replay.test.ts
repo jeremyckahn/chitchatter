@@ -80,10 +80,16 @@ test.describe("A peer replaying another peer's magnet URI", () => {
     return { page, roomUrl: page.url(), roomId }
   }
 
+  /**
+   * Joins as an attacker that announces itself, as it has to: the room hands
+   * its file offers and images only to the peers it lists.
+   */
   const joinAsAttacker = async (browser: Browser, roomId: string) => {
     const attacker = await joinAsHostilePeer(browser, roomId)
 
     attackers.push(attacker)
+
+    await attacker.announceSelf()
 
     return attacker
   }
@@ -128,8 +134,8 @@ test.describe("A peer replaying another peer's magnet URI", () => {
 
   /**
    * Waits until each page shows a verified peer. A user alone in a room shows
-   * none, and Mallory never introduces itself, so what is being waited for is
-   * the real users finding each other. Something posted before they have would
+   * none, and Mallory never proves the identity it announces, so what is being
+   * waited for is the real users finding each other. Something posted before they have would
    * reach only whoever is connected, and the test would then fail for a reason
    * that has nothing to do with the attack.
    */
