@@ -217,13 +217,45 @@ export const createDirectMessageRoom = (
     transcriptSizeLimit,
   })
 
+/** The announcement a client with identity `index` makes on joining. */
+export const metadataOf = async (
+  index: ClientIndex
+): Promise<UserMetadata> => ({
+  userId: userIds[index],
+  customUsername: '',
+  publicKeyString: await encryption.stringifyCryptoKey(
+    keyPairs[index].publicKey
+  ),
+})
+
+/**
+ * What a room sends only to the peers it lists: everything but the identity
+ * protocol, which a peer needs before it can be listed at all.
+ */
+export const roomContentActions = [
+  PeerAction.MESSAGE,
+  PeerAction.MEDIA_MESSAGE,
+  PeerAction.MESSAGE_TRANSCRIPT,
+  PeerAction.FILE_OFFER,
+  PeerAction.TYPING_STATUS_CHANGE,
+] as const
+
 /**
  * A peer driven by hand rather than by a `ChatRoom`: it speaks the identity
  * protocol frame by frame, so a test can make it lie, replay and relay.
  */
 export const createRawPeer = (
   network: ReturnType<typeof createInMemoryNetwork>,
-  peerId: string
+  peerId: string,
+  {
+    isJoinDeferred = false,
+  }: {
+    /**
+     * Holds back the transport's join until `connect()`, so a test can have
+     * this peer announce itself before the room hears it arrive.
+     */
+    isJoinDeferred?: boolean
+  } = {}
 ) => {
   const transport = new InMemoryTransport(network, peerId)
 
@@ -241,6 +273,11 @@ export const createRawPeer = (
   )
 
   const metadataReceived: Array<{ data: UserMetadata; peerId: string }> = []
+  const contentReceived: Array<{
+    peerAction: (typeof roomContentActions)[number]
+    data: DataPayload
+    peerId: string
+  }> = []
   const challengesReceived: Array<{ challenge: string; peerId: string }> = []
   const proofsReceived: Array<{ proof: IdentityProof; peerId: string }> = []
 
@@ -259,14 +296,30 @@ export const createRawPeer = (
     proofsReceived.push({ proof, peerId: context.peerId })
   })
 
+  for (const peerAction of roomContentActions) {
+    const [, onContent] = transport.makeAction<DataPayload>(
+      peerAction,
+      ActionNamespace.GROUP
+    )
+
+    onContent((data, context) => {
+      contentReceived.push({ peerAction, data, peerId: context.peerId })
+    })
+  }
+
   // Connects it to the room, as a ChatRoom's join() would.
-  transport.onPeerJoin(PeerHookType.NEW_PEER, () => {})
+  const connect = () => transport.onPeerJoin(PeerHookType.NEW_PEER, () => {})
+
+  if (!isJoinDeferred) connect()
 
   return {
     transport,
     metadataReceived,
     challengesReceived,
     proofsReceived,
+    /** The room content it was sent, in order: see {@link roomContentActions}. */
+    contentReceived,
+    connect,
     announce: (metadata: UserMetadata, target?: string) =>
       sendMetadata(metadata, target ? { target } : undefined),
     challenge: (challenge: string, target: string) =>

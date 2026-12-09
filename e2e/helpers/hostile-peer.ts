@@ -10,6 +10,7 @@ import type {
   joinRoomAsHostilePeer,
   OverheardIdentity,
   OwnIdentity,
+  ReceivedRoomContent,
 } from './hostile-peer.browser'
 
 export type {
@@ -18,6 +19,7 @@ export type {
   ForgedTranscriptEntry,
   OverheardIdentity,
   OwnIdentity,
+  ReceivedRoomContent,
 }
 
 type HostilePeerModule = {
@@ -48,6 +50,10 @@ const openBlankPage = async (context: BrowserContext) => {
  * URI that someone else offered, or hand a newcomer a transcript of its own
  * making. Everything is real: the browser, the WebRTC
  * connection, the tracker and the app's own transport.
+ *
+ * It does not announce itself until told to, and the room sends a peer it
+ * does not list nothing but its own announcement. A test that needs it to see
+ * what the room shares calls {@link HostilePeerSession.announceSelf} first.
  */
 export interface HostilePeerSession {
   /** The file offers other peers have broadcast, with their keys. */
@@ -56,6 +62,13 @@ export interface HostilePeerSession {
   getInlineMediaFiles: () => Promise<FileReference[]>
   /** How many peers this one is currently connected to. */
   getPeerCount: () => Promise<number>
+  /** The messages, transcripts and streams other peers have sent it. */
+  getReceivedRoomContent: () => Promise<ReceivedRoomContent>
+  /**
+   * Announces itself under the user id its own key derives, so the room lists
+   * it, as unverified since it never answers the challenge.
+   */
+  announceSelf: () => Promise<OwnIdentity>
   /** Offers `file` as this peer's own, replaying its magnet URI and key. */
   claim: (file: FileReference, isAllInlineMedia?: boolean) => Promise<void>
   /**
@@ -114,6 +127,9 @@ export const joinAsHostilePeer = async (
     getOfferedFiles: () => peer.evaluate(p => p.getOfferedFiles()),
     getInlineMediaFiles: () => peer.evaluate(p => p.getInlineMediaFiles()),
     getPeerCount: () => peer.evaluate(p => p.getPeerCount()),
+    getReceivedRoomContent: () =>
+      peer.evaluate(p => p.getReceivedRoomContent()),
+    announceSelf: () => peer.evaluate(p => p.announceSelf()),
     claim: (file, isAllInlineMedia = false) =>
       peer.evaluate((p, [claimed, isInline]) => p.claim(claimed, isInline), [
         file,

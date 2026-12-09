@@ -19,6 +19,10 @@ import {
 import { usePeerAction } from 'hooks/usePeerAction'
 
 import { createPeerAudio, releasePeerAudio } from './peerAudio'
+import {
+  useSendToListedPeers,
+  useStreamToListedPeers,
+} from './useListedPeerMedia'
 
 interface UseRoomAudioConfig {
   peerRoom: TrysteroTransport
@@ -50,31 +54,42 @@ export function useRoomAudio({ peerRoom }: UseRoomAudioConfig) {
     })()
   }, [audioStream])
 
-  const [sendAudioChange] = usePeerAction<Partial<PeerAudioChannelState>>({
-    namespace: ActionNamespace.GROUP,
-    peerAction: PeerAction.AUDIO_CHANGE,
+  const [sendAudioChangeToPeer] = usePeerAction<Partial<PeerAudioChannelState>>(
+    {
+      namespace: ActionNamespace.GROUP,
+      peerAction: PeerAction.AUDIO_CHANGE,
+      peerRoom,
+      onReceive: (peerAudioChannelState, { peerId }: MessageContext) => {
+        const microphoneAudioChannel =
+          peerAudioChannelState[AudioChannelName.MICROPHONE]
+
+        if (!microphoneAudioChannel) return
+
+        const peer = peerList.find(({ peerId: id }) => id === peerId)
+
+        if (!peer) return
+
+        updatePeer(peerId, {
+          audioChannelState: {
+            ...peer.audioChannelState,
+            ...peerAudioChannelState,
+          },
+        })
+
+        if (microphoneAudioChannel === AudioState.STOPPED) {
+          deletePeerAudio(peerId)
+        }
+      },
+    }
+  )
+
+  const sendAudioChange = useSendToListedPeers(sendAudioChangeToPeer, peerList)
+
+  const stopStreamingToDepartedPeer = useStreamToListedPeers({
     peerRoom,
-    onReceive: (peerAudioChannelState, { peerId }: MessageContext) => {
-      const microphoneAudioChannel =
-        peerAudioChannelState[AudioChannelName.MICROPHONE]
-
-      if (!microphoneAudioChannel) return
-
-      const peer = peerList.find(({ peerId: id }) => id === peerId)
-
-      if (!peer) return
-
-      updatePeer(peerId, {
-        audioChannelState: {
-          ...peer.audioChannelState,
-          ...peerAudioChannelState,
-        },
-      })
-
-      if (microphoneAudioChannel === AudioState.STOPPED) {
-        deletePeerAudio(peerId)
-      }
-    },
+    stream: audioStream,
+    streamType: StreamType.MICROPHONE,
+    peerList,
   })
 
   peerRoom.onPeerStream(PeerStreamType.AUDIO, (stream, peerId, metadata) => {
@@ -130,10 +145,6 @@ export function useRoomAudio({ peerRoom }: UseRoomAudioConfig) {
             video: false,
           })
 
-          peerRoom.addStream(newSelfStream, {
-            metadata: { type: StreamType.MICROPHONE },
-          })
-
           sendAudioChange({
             [AudioChannelName.MICROPHONE]: AudioState.PLAYING,
           })
@@ -148,8 +159,6 @@ export function useRoomAudio({ peerRoom }: UseRoomAudioConfig) {
       } else {
         if (audioStream) {
           cleanupAudio()
-
-          peerRoom.removeStream(audioStream, { target: peerRoom.getPeers() })
 
           sendAudioChange({
             [AudioChannelName.MICROPHONE]: AudioState.STOPPED,
@@ -168,7 +177,6 @@ export function useRoomAudio({ peerRoom }: UseRoomAudioConfig) {
     audioStream,
     cleanupAudio,
     isSpeakingToRoom,
-    peerRoom,
     selectedAudioDeviceId,
     sendAudioChange,
     setAudioChannelState,
@@ -192,17 +200,11 @@ export function useRoomAudio({ peerRoom }: UseRoomAudioConfig) {
       audioStream.removeTrack(audioTrack)
     }
 
-    peerRoom.removeStream(audioStream, { target: peerRoom.getPeers() })
-
     const newSelfStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         deviceId,
       },
       video: false,
-    })
-
-    peerRoom.addStream(newSelfStream, {
-      metadata: { type: StreamType.MICROPHONE },
     })
 
     setAudioStream(newSelfStream)
@@ -227,26 +229,10 @@ export function useRoomAudio({ peerRoom }: UseRoomAudioConfig) {
     })
   }
 
-  const handleAudioForNewPeer = (peerId: string) => {
-    if (audioStream) {
-      peerRoom.addStream(audioStream, {
-        target: peerId,
-        metadata: { type: StreamType.MICROPHONE },
-      })
-    }
-  }
-
   const handleAudioForLeavingPeer = (peerId: string) => {
-    if (audioStream) {
-      peerRoom.removeStream(audioStream, { target: peerId })
-    }
-
+    stopStreamingToDepartedPeer(peerId)
     deletePeerAudio(peerId)
   }
-
-  peerRoom.onPeerJoin(PeerHookType.AUDIO, (peerId: string) => {
-    handleAudioForNewPeer(peerId)
-  })
 
   peerRoom.onPeerLeave(PeerHookType.AUDIO, (peerId: string) => {
     handleAudioForLeavingPeer(peerId)

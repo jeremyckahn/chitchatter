@@ -158,6 +158,7 @@ Some behaviour only matters when another peer misbehaves, and the UI cannot be m
 
 ```typescript
 const mallory = await joinAsHostilePeer(browser, roomId)
+await mallory.announceSelf() // the room sends its offers and messages only to peers it lists
 const [file] = await mallory.getOfferedFiles() // magnet URI and key, as seen in the room
 
 await mallory.claim(file) // offer a file someone else shared
@@ -185,7 +186,8 @@ await downloadFileAsLateJoiner(browser, file) // the file's text, or rejects
 Things to know when writing one of these:
 
 - **Prove the test can fail.** Run it against the code it guards without the fix. A test that passes either way proves nothing. Include a control that does the same thing without the attack, so a failure can be put down to the attack and not to the environment.
-- **Nothing in the UI shows that an attack frame was handled.** Unless it impersonates someone, the hostile peer never introduces itself, so it is not in anyone's peer list. Wait a short, fixed time before checking the outcome, and wait for the real users to connect to each other before the attack starts.
+- **The hostile peer is sent nothing until it introduces itself.** It joins without announcing itself, and the room sends a peer it does not list only its own announcement: no messages, transcripts, file offers, streams or call state. Call `announceSelf()` (or `impersonate()` / `replayIdentity()`) before reading what the room shares; `getReceivedRoomContent()` reports what it was sent. Live messages sent before it announced itself are never handed over later; a public room's history is.
+- **Nothing in the UI shows that an attack frame was handled.** A hostile peer that announced itself appears in the peer list, but never as verified, since it does not answer the identity challenge. Wait a short, fixed time before checking the outcome, and wait for the real users to connect to each other before the attack starts.
 - **Serve the hostile page from Vite, not from a Playwright route.** Chrome treats a page without a real address as public and refuses its connections to the local tracker.
 - `hostile-peer.browser.ts` runs in the browser: keep Node and Playwright imports out of it.
 
