@@ -18,6 +18,39 @@ const peerConnectTimeout = 45_000
 
 const privateRoomEmptyHint = /Not seeing anyone\?/
 
+declare global {
+  interface Window {
+    peerConnections?: RTCPeerConnection[]
+  }
+}
+
+/**
+ * Records every WebRTC connection the page creates, before any of its code
+ * runs, so a test can see connections the app never shows.
+ */
+const recordPeerConnections = (): void => {
+  const NativePeerConnection = window.RTCPeerConnection
+  const created: RTCPeerConnection[] = []
+
+  window.peerConnections = created
+
+  window.RTCPeerConnection = class extends NativePeerConnection {
+    constructor(configuration?: RTCConfiguration) {
+      super(configuration)
+      created.push(this)
+    }
+  }
+}
+
+/** How many of the page's WebRTC connections are up right now. */
+const getConnectedPeerConnectionCount = (page: Page): Promise<number> =>
+  page.evaluate(
+    () =>
+      (window.peerConnections ?? []).filter(
+        ({ connectionState }) => connectionState === 'connected'
+      ).length
+  )
+
 /**
  * The secret a client from before the work factor put in a room link. This is
  * the fast, unstretched digest the fix moved away from; the test rebuilds it
@@ -93,9 +126,11 @@ const followIntoPrivateRoom = async (
 }
 
 /** Puts `pages` in one public room and waits for them to connect. */
-const meetInPublicRoom = async (pages: [Page, Page]): Promise<void> => {
+const meetInPublicRoom = async (
+  pages: [Page, Page],
+  lobbyId = `e2e-lobby-${randomUUID()}`
+): Promise<void> => {
   const [first, second] = pages
-  const lobbyId = `e2e-lobby-${randomUUID()}`
 
   for (const page of pages) {
     await page.goto(`/public/${lobbyId}`)
@@ -239,6 +274,57 @@ test.describe('Private rooms', () => {
 
     await expectConnected(alice, bob)
     await expectConnected(bob, alice)
+  })
+
+  // The reported attack: Mallory shares a public room with Alice, stays in it,
+  // and waits for Alice to open the private room of the same name. Both rooms
+  // announce on the same tracker topic, because the password is not part of
+  // it. On Trystero 0.26 the connection from the public room stayed open and
+  // was reused for the private room, guarded only by a password check that a
+  // modified client could skip. Two unmodified clients would stay apart on
+  // 0.26 as well, so besides checking that no message crosses, this checks
+  // the cause: once Alice is in the private room, no WebRTC connection of
+  // hers is still up.
+  test('a peer left in a public room cannot reach the private room of the same name', async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000)
+    const roomId = `e2e-${randomUUID()}`
+    const alice = await newPeer(browser, contexts)
+    const mallory = await newPeer(browser, contexts)
+
+    await alice.context().addInitScript(recordPeerConnections)
+    await meetInPublicRoom([alice, mallory], roomId)
+
+    // Shows the recording sees the connection that is meant to go away.
+    expect(await getConnectedPeerConnectionCount(alice)).toBeGreaterThan(0)
+
+    await followIntoPrivateRoom(alice, roomId, password)
+    await openPeerList(alice)
+
+    const fromMallory = `from mallory ${randomUUID()}`
+    const fromAlice = `from alice ${randomUUID()}`
+
+    // Keeps talking across the whole window, so that a connection made at any
+    // point in it would carry a message through.
+    for (let i = 0; i < 5; i++) {
+      for (const [page, text] of [
+        [mallory, fromMallory],
+        [alice, fromAlice],
+      ] as const) {
+        const input = getMessageInput(page)
+
+        await input.fill(`${text} #${i}`)
+        await input.press('Enter')
+      }
+
+      await alice.waitForTimeout(2_000)
+    }
+
+    await expect(alice.getByText(fromMallory)).toHaveCount(0)
+    await expect(mallory.getByText(fromAlice)).toHaveCount(0)
+    await expect(alice.getByText(privateRoomEmptyHint)).toBeVisible()
+    expect(await getConnectedPeerConnectionCount(alice)).toBe(0)
   })
 
   test('a link copied by an older client joins peers who typed the password', async ({
