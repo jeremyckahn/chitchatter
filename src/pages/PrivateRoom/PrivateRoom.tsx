@@ -164,6 +164,9 @@ function PrivateRoomContent({ roomId, userId }: PrivateRoomContentProps) {
           ? invalidLinkNotice
           : undefined
       }
+      // A peer who followed a room link is joining a room that already has a
+      // password, so a new one would only cut them off from it.
+      showPassphraseGenerator={secretSource === RoomSecretSource.PROMPT}
     />
   )
 }

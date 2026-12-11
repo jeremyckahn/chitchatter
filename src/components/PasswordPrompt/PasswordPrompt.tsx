@@ -19,13 +19,27 @@ import DialogContent from '@mui/material/DialogContent'
 import DialogContentText from '@mui/material/DialogContentText'
 import DialogTitle from '@mui/material/DialogTitle'
 import Tooltip from '@mui/material/Tooltip'
+import Typography from '@mui/material/Typography'
 import Visibility from '@mui/icons-material/Visibility'
 import VisibilityOff from '@mui/icons-material/VisibilityOff'
 
+import {
+  generatePassphrase,
+  getPasswordStrength,
+  PasswordStrength,
+} from 'core/crypto/passphrase'
 import { useDelayedFlag } from 'hooks/useDelayedFlag'
 import { QueryParamKeys } from 'models/shell'
 
 export const unlockFailedMessage = "Couldn't unlock the room. Please try again."
+
+export const weakPasswordMessage =
+  "This password looks weak: anyone who sees the room's connection traffic could guess it offline."
+
+export const passphraseGeneratorHint =
+  'Only for starting a new room: send the passphrase to the people you invite. If you are joining a room, enter the password you were given instead.'
+
+const passphraseGeneratorHintId = 'password-prompt-generator-hint'
 
 interface PasswordPromptProps {
   isOpen: boolean
@@ -37,12 +51,19 @@ interface PasswordPromptProps {
   onPasswordEntered: (password: string) => Promise<void>
   /** Context shown above the form, e.g. why a room link wasn't enough. */
   notice?: string
+  /**
+   * Offers to fill the field with a generated passphrase. Leave it off where
+   * the user must be joining an existing room, since a new password would
+   * leave them alone in it with no error shown.
+   */
+  showPassphraseGenerator?: boolean
 }
 
 export const PasswordPrompt = ({
   isOpen,
   onPasswordEntered,
   notice,
+  showPassphraseGenerator = false,
 }: PasswordPromptProps) => {
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -110,9 +131,23 @@ export const PasswordPrompt = ({
     setErrorMessage(undefined)
   }
 
+  // A generated passphrase has to reach the other peers out of band, so it is
+  // shown in clear text to make it easy to copy.
+  const handleGeneratePassphraseClick = () => {
+    setPassword(generatePassphrase())
+    setShowPassword(true)
+    setErrorMessage(undefined)
+  }
+
   const handleGoBackClick = () => {
     navigate(-1)
   }
+
+  // Weak passwords are only warned about, never refused: every peer has to
+  // enter the same password, including in rooms that already use a weak one.
+  const isWeakPassword =
+    password.length > 0 &&
+    getPasswordStrength(password) === PasswordStrength.WEAK
 
   const passwordToggleLabel = showPassword ? 'Hide password' : 'Show password'
 
@@ -165,6 +200,30 @@ export const PasswordPrompt = ({
               ),
             }}
           />
+          {isWeakPassword && (
+            <Alert severity="warning" sx={{ mt: 1 }}>
+              {weakPasswordMessage}
+            </Alert>
+          )}
+          {showPassphraseGenerator && (
+            <>
+              <Button
+                onClick={handleGeneratePassphraseClick}
+                disabled={isUnlocking}
+                aria-describedby={passphraseGeneratorHintId}
+                sx={{ mt: 1 }}
+              >
+                Generate passphrase
+              </Button>
+              <Typography
+                id={passphraseGeneratorHintId}
+                variant="body2"
+                color="text.secondary"
+              >
+                {passphraseGeneratorHint}
+              </Typography>
+            </>
+          )}
         </DialogContent>
         <DialogActions>
           {!isEmbedded && (
