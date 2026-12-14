@@ -34,6 +34,7 @@ describe('wire models', () => {
       // @ts-expect-error — `timeSent` is a number
       timeSent: 'not-a-number',
       authorId: 'author',
+      signature: 'c2lnbmF0dXJl',
     }
 
     const message: UnsentMessage = {
@@ -41,6 +42,7 @@ describe('wire models', () => {
       text: 'hello',
       timeSent: 0,
       authorId: 'author',
+      signature: 'c2lnbmF0dXJl',
     }
 
     // @ts-expect-error — a misspelled read used to be `any`

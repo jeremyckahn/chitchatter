@@ -24,12 +24,11 @@ import {
  * instead of passing the received one on, which is what stops an extra field
  * (a smuggled `magnetURI` turns a text message into a download) coming along.
  *
- * What this cannot do is say whether a well-formed message is *true*. Messages
- * are not signed, so the `authorId` a message carries is the sender's say-so.
- * A live message is attributed to the peer that sent it instead (see
- * `ChatRoom.deliverFromPeer`), but a transcript entry relays other people's
- * messages and has no sender to check against. See the notes on
- * `ChatRoom.handleTranscript`.
+ * What this cannot do is say whether a well-formed message is *true*: that a
+ * message is signed is checked here, but not that the signature is valid,
+ * which takes the author's key and real cryptography. That happens next, in
+ * `ChatRoom.deliverFromPeer` for a live message and in
+ * `verifyTranscriptEntries` for a transcript, and nothing is shown before it.
  */
 
 /** User ids and message ids are UUIDs; this leaves room without inviting abuse. */
@@ -81,16 +80,24 @@ const isBase64 = (value: unknown, maxLength: number): value is string =>
 const isMessageText = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= messageCharacterSizeLimit
 
-type Envelope = Pick<UnsentMessage, 'id' | 'timeSent' | 'authorId'>
+type Envelope = Pick<
+  UnsentMessage,
+  'id' | 'timeSent' | 'authorId' | 'signature'
+>
 
 const parseEnvelope = (record: UnknownRecord): Envelope | null => {
-  const { id, timeSent, authorId } = record
+  const { id, timeSent, authorId, signature } = record
 
-  if (!isIdentifier(id) || !isIdentifier(authorId) || !isTimestamp(timeSent)) {
+  if (
+    !isIdentifier(id) ||
+    !isIdentifier(authorId) ||
+    !isTimestamp(timeSent) ||
+    !isBase64(signature, signatureMaxLength)
+  ) {
     return null
   }
 
-  return { id, timeSent, authorId }
+  return { id, timeSent, authorId, signature }
 }
 
 /** A text message, or `null` if `value` is not exactly one. */
@@ -167,33 +174,52 @@ const parseTranscriptEntry = (
 
   // Stamped here rather than carried over: `timeReceived` is when *this* client
   // got the entry, which is not something a sender can know. Every entry of a
-  // transcript is relayed, whatever author it names: the peer handing it over
-  // is the only source, and it cannot vouch for anyone but itself.
+  // transcript is relayed, whatever author it names: what vouches for it is
+  // its author's signature, not the peer handing it over.
   return parsed && { ...parsed, timeReceived: receivedAt, isRelayed: true }
 }
 
 export interface ParsedTranscript {
-  /** The valid entries, oldest first, at most `limit` of them. */
+  /**
+   * The well-formed entries, oldest first, at most `limit` of them. Their
+   * signatures have yet to be checked: see `verifyTranscriptEntries`.
+   */
   messageLog: Array<ReceivedMessage | ReceivedInlineMedia>
+  /** The well-formed public keys of the entries' authors, each once. */
+  authorKeys: string[]
   /** How many entries were discarded: invalid, duplicate or beyond the limit. */
   discardedCount: number
+  /**
+   * How many of the entries within the limit were discarded as invalid or
+   * duplicate: what an honest peer never sends, unlike entries beyond a limit
+   * that may be smaller than its own.
+   */
+  malformedCount: number
 }
 
 /**
  * Narrows a received transcript to at most the `limit` most recent entries that
- * are well formed and unique by id, or `null` if it is not a list at all.
+ * are well formed and unique by id, and as many well-formed author keys, or
+ * `null` if it is not a transcript at all.
  *
- * The cut happens before any entry is looked at, so the work done on a
- * transcript is bounded by `limit` however long the sender made it.
+ * The cut happens before any entry or key is looked at, so the work done on a
+ * transcript is bounded by `limit` however long the sender made it. A
+ * transcript of `limit` entries has at most `limit` authors, so no more keys
+ * than that are needed either.
  */
 export const parseTranscript = (
   value: unknown,
   { limit, receivedAt }: { limit: number; receivedAt: number }
 ): ParsedTranscript | null => {
-  if (!Array.isArray(value)) return null
+  if (!isRecord(value)) return null
+
+  const { entries, authorKeys } = value
+
+  if (!Array.isArray(entries) || !Array.isArray(authorKeys)) return null
 
   // `Array.isArray` narrows `unknown` to `any[]`; keep that from spreading.
-  const received: readonly unknown[] = value
+  const received: readonly unknown[] = entries
+  const receivedKeys: readonly unknown[] = authorKeys
   const candidates = received.slice(Math.max(received.length - limit, 0))
 
   const seenIds = new Set<string>()
@@ -208,9 +234,17 @@ export const parseTranscript = (
     messageLog.push(entry)
   }
 
+  const keys = new Set<string>()
+
+  for (const key of receivedKeys.slice(0, limit)) {
+    if (isBase64(key, publicKeyMaxLength)) keys.add(key)
+  }
+
   return {
     messageLog,
+    authorKeys: [...keys],
     discardedCount: received.length - messageLog.length,
+    malformedCount: candidates.length - messageLog.length,
   }
 }
 

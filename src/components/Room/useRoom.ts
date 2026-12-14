@@ -13,6 +13,7 @@ import { ShellContext } from 'contexts/ShellContext'
 import {
   useChatRoomIsMessageSending,
   useChatRoomMessageLog,
+  useChatRoomRejectedHistoryCount,
   useChatRoomPeers,
 } from 'hooks/useChatRoomState'
 import { time } from 'core/lib/Time'
@@ -145,6 +146,7 @@ export const useRoom = (
   })
 
   const messageLog = useChatRoomMessageLog(chatRoom)
+  const rejectedHistoryCount = useChatRoomRejectedHistoryCount(chatRoom)
   const isMessageSending = useChatRoomIsMessageSending(chatRoom)
   const peerList = useChatRoomPeers(chatRoom)
 
@@ -322,6 +324,7 @@ export const useRoom = (
     handleMessageChange,
     isMessageSending,
     messageLog,
+    rejectedHistoryCount,
     peerRoom: transport,
     roomContextValue,
     sendMessage,

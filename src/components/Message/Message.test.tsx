@@ -32,7 +32,6 @@ import { userSettingsContextStubFactory } from 'test-utils/stubs/settingsContext
 
 import { Message, MessageProps } from './Message'
 import {
-  relayedMessageLabel,
   unverifiedAuthorLabel,
   verifyingAuthorLabel,
 } from './AuthorVerificationBadge'
@@ -44,6 +43,7 @@ const mockUnsentMessage: UnsentMessage = {
   text: 'unsent message',
   timeSent: 1,
   authorId: mockUserId,
+  signature: 'c2lnbmF0dXJl',
 }
 
 const mockReceivedMessage: ReceivedMessage = {
@@ -51,6 +51,7 @@ const mockReceivedMessage: ReceivedMessage = {
   text: 'received message',
   timeSent: 1,
   authorId: mockUserId,
+  signature: 'c2lnbmF0dXJl',
   timeReceived: 2,
 }
 
@@ -142,10 +143,9 @@ describe('Message', () => {
 
       expect(screen.queryByLabelText(unverifiedAuthorLabel)).toBeNull()
       expect(screen.queryByLabelText(verifyingAuthorLabel)).toBeNull()
-      expect(screen.queryByLabelText(relayedMessageLabel)).toBeNull()
     })
 
-    test('flags a message relayed in a transcript backfill', () => {
+    test('does not flag a message relayed in a transcript backfill, which its author signed', () => {
       render(
         <MockMessage
           message={{
@@ -158,21 +158,8 @@ describe('Message', () => {
         />
       )
 
-      expect(screen.getByLabelText(relayedMessageLabel)).toBeInTheDocument()
-    })
-
-    test('flags a relayed message that names this user as its author', () => {
-      // A backfill can name anyone as author, this client's own user included,
-      // and it must not pass for something this user sent.
-      render(
-        <MockMessage
-          message={{ ...mockReceivedMessage, isRelayed: true }}
-          userId={mockUserId}
-          showAuthor={true}
-        />
-      )
-
-      expect(screen.getByLabelText(relayedMessageLabel)).toBeInTheDocument()
+      expect(screen.queryByLabelText(unverifiedAuthorLabel)).toBeNull()
+      expect(screen.queryByLabelText(verifyingAuthorLabel)).toBeNull()
     })
   })
 
@@ -253,7 +240,6 @@ describe('Message', () => {
         'an author still being verified',
         { authorVerificationState: PeerVerificationState.VERIFYING },
       ],
-      ['the author a relayed message names', { isRelayed: true }],
       ['a remote author with no verification verdict', {}],
     ])('does not offer the fingerprint of %s', (_, overrides) => {
       // Regression: anyone can claim a user id, so showing its fingerprint for
@@ -475,7 +461,7 @@ describe('Message', () => {
       }
     })
 
-    test('does not flag messages when the departed history entry was relayed', async () => {
+    test('flags an impostor copying the name of an author whose history was relayed', async () => {
       const network = createInMemoryNetwork()
       const host = await createLiveRoom({ network, peerId: 'host-peer' })
       const alice = await createLiveRoom({ network, peerId: 'alice-peer' })
@@ -554,7 +540,11 @@ describe('Message', () => {
             />
           )
 
-          expect(screen.queryByLabelText(sharedPeerNameLabel)).toBeNull()
+          // Alice signed the history she is named in, so she is a real
+          // author, and a newcomer wearing her name must not pass for her.
+          expect(
+            screen.getAllByLabelText(sharedPeerNameLabel).length
+          ).toBeGreaterThan(0)
         } finally {
           await impostor.leave()
           await lateJoiner.leave()
@@ -566,9 +556,16 @@ describe('Message', () => {
     })
 
     test('does not flag messages when the departed history entry was unverified', async () => {
+      // Fails every identity proof, so the peer is listed as unverified, but
+      // still checks message signatures, so what it sends is shown.
       const rejectingEncryption = new EncryptionService()
+      const verifySignature = rejectingEncryption.verifySignature
 
-      vi.spyOn(rejectingEncryption, 'verifySignature').mockResolvedValue(false)
+      vi.spyOn(rejectingEncryption, 'verifySignature').mockImplementation(
+        async (publicKey, signature, plaintext) =>
+          plaintext.startsWith('["chitchatter-message-v1"') &&
+          verifySignature(publicKey, signature, plaintext)
+      )
 
       const network = createInMemoryNetwork()
       const bob = await createLiveRoom({

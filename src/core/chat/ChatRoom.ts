@@ -23,6 +23,12 @@ import {
 } from 'core/chat/identity'
 import { getMagnetKey, isSameMagnetUri } from 'core/chat/magnetUri'
 import {
+  MessageScope,
+  signMessage,
+  verifyMessageSignature,
+  verifyTranscriptEntries,
+} from 'core/chat/messageSignature'
+import {
   applyPeerUpdate,
   findPeer,
   PeerStateUpdate,
@@ -32,6 +38,7 @@ import {
 import {
   IdentityChallenge,
   IdentityProof,
+  MessageTranscript,
   UserMetadata,
 } from 'core/chat/protocol'
 import {
@@ -46,10 +53,9 @@ import {
 } from 'core/chat/messageValidation'
 import {
   applyTranscriptLimit,
-  attributeOwnBackfill,
   getInlineMediaUris,
   settleAuthorVerification,
-  withoutAuthorVerification,
+  toWireEntry,
 } from 'core/chat/transcript'
 import {
   heldMessageLimit,
@@ -285,8 +291,32 @@ export class ChatRoom extends EventTarget {
    * and cut to the transcript limit. A transcript is applied only once its
    * sender is listed: see {@link handleTranscript}.
    */
-  private heldTranscripts: Map<string, ParsedTranscript['messageLog']> =
-    new Map()
+  private heldTranscripts: Map<string, ParsedTranscript> = new Map()
+
+  /** Whether a backfill has been written into the log: only one ever is. */
+  private hasBackfilled = false
+
+  /**
+   * How many entries of the history peers handed over were turned away, as
+   * malformed or not signed by the author they name. Shown to the user, since
+   * it means a peer tried to put words in someone's mouth.
+   */
+  private rejectedHistoryCount = 0
+
+  /**
+   * The public key of each author whose messages are in the log, by user id,
+   * as it was received: what this client relays their messages with, so that a
+   * newcomer can check them (see {@link greetPeer}). A user id is derived from
+   * its key, so an id has exactly one key.
+   */
+  private authorKeys: Map<string, string> = new Map()
+
+  /**
+   * The live messages from each peer still having their signatures checked,
+   * as a chain: each waits for the one before it, so that a peer's messages
+   * land in the order it sent them. See {@link deliverFromPeer}.
+   */
+  private deliveries: Map<string, Promise<void>> = new Map()
 
   /** Our own public key as sent on the wire, exported once and reused. */
   private publicKeyString: Promise<string> | null = null
@@ -306,7 +336,7 @@ export class ChatRoom extends EventTarget {
   private senders: {
     message: ActionSender<UnsentMessage>
     inlineMedia: ActionSender<UnsentInlineMedia>
-    transcript: ActionSender<Array<ReceivedMessage | ReceivedInlineMedia>>
+    transcript: ActionSender<MessageTranscript>
     metadata: ActionSender<UserMetadata>
     identityChallenge: ActionSender<IdentityChallenge>
     identityProof: ActionSender<IdentityProof>
@@ -382,7 +412,7 @@ export class ChatRoom extends EventTarget {
         this.namespace
       )
     const [sendTranscript, connectTranscript, , disconnectTranscript] =
-      this.transport.makeAction<Array<ReceivedMessage | ReceivedInlineMedia>>(
+      this.transport.makeAction<MessageTranscript>(
         PeerAction.MESSAGE_TRANSCRIPT,
         this.namespace
       )
@@ -477,6 +507,7 @@ export class ChatRoom extends EventTarget {
     this.peersBeingHandedOver.clear()
     this.messagesAwaitingVerdict.clear()
     this.heldTranscripts.clear()
+    this.deliveries.clear()
 
     if (this.isTyping) {
       await this.sendTypingStatus(false)
@@ -525,6 +556,13 @@ export class ChatRoom extends EventTarget {
   getFileOffers = (): FileOffers => this.fileOffers
 
   getSelfFileOfferMagnetUri = () => this.selfFileOffer?.magnetURI ?? null
+
+  /**
+   * How many entries of the history peers handed over were turned away:
+   * malformed, or not signed by the author they name. Changes are announced
+   * with {@link ChatRoomEvent.REJECTED_HISTORY_CHANGE}.
+   */
+  getRejectedHistoryCount = () => this.rejectedHistoryCount
 
   /**
    * The one place our own offer is recorded, so that every change announces
@@ -576,18 +614,26 @@ export class ChatRoom extends EventTarget {
   sendMessage = async (text: string) => {
     if (this.isMessageSending || this.hasLeft) return
 
-    const unsentMessage: UnsentMessage = {
-      authorId: this.userId,
-      text,
-      timeSent: this.adapters.clock.now(),
-      id: this.adapters.ids.uuid(),
-    }
-
     this.stopTyping()
     this.setIsMessageSending(true)
-    this.appendToMessageLog(unsentMessage)
 
     try {
+      const unsentMessage: UnsentMessage = await signMessage({
+        encryptionService: this.encryptionService,
+        privateKey: this.privateKey,
+        scope: this.messageScope,
+        message: {
+          authorId: this.userId,
+          text,
+          timeSent: this.adapters.clock.now(),
+          id: this.adapters.ids.uuid(),
+        },
+      })
+
+      if (this.hasLeft) return
+
+      this.appendToMessageLog(unsentMessage)
+
       await this.sendOwnMessage(this.senders?.message, unsentMessage)
       this.markOwnMessageDelivered(unsentMessage.id)
     } catch (error) {
@@ -610,6 +656,28 @@ export class ChatRoom extends EventTarget {
       const fileKey = generateFileKey()
       const magnetURI = await this.adapters.fileTransfer.offer(files, fileKey)
 
+      let unsentInlineMedia: UnsentInlineMedia
+
+      try {
+        unsentInlineMedia = await signMessage({
+          encryptionService: this.encryptionService,
+          privateKey: this.privateKey,
+          scope: this.messageScope,
+          message: {
+            authorId: this.userId,
+            magnetURI,
+            fileKey,
+            timeSent: this.adapters.clock.now(),
+            id: this.adapters.ids.uuid(),
+          },
+        })
+      } catch (error) {
+        // Nothing will ever post the torrent, so nothing would rescind it.
+        this.stopSeeding(magnetURI)
+
+        throw error
+      }
+
       // Left while the offer was being made: nothing will post or rescind it.
       if (this.hasLeft) {
         this.stopSeeding(magnetURI)
@@ -618,15 +686,6 @@ export class ChatRoom extends EventTarget {
       }
 
       this.sentInlineMediaKeys.add(getMagnetKey(magnetURI))
-
-      const unsentInlineMedia: UnsentInlineMedia = {
-        authorId: this.userId,
-        magnetURI,
-        fileKey,
-        timeSent: this.adapters.clock.now(),
-        id: this.adapters.ids.uuid(),
-      }
-
       this.appendToMessageLog(unsentInlineMedia)
 
       await this.sendOwnMessage(this.senders?.inlineMedia, unsentInlineMedia)
@@ -824,14 +883,20 @@ export class ChatRoom extends EventTarget {
 
   /**
    * Adds a live message to the transcript under the identity of the peer that
-   * sent it.
+   * sent it, once its signature shows that peer wrote it.
    *
    * The `authorId` a message carries is the sender's say-so, so it is never
    * used: a peer could otherwise write into the transcript as anyone. The
    * author is the user id of the sending connection's entry in the peer list,
    * which is what the identity check (see {@link handleMetadata}) vouches
-   * for. A message from a peer not in the list yet is held until its metadata
+   * for, and the signature is checked against the key that entry was listed
+   * with. A message the sender did not sign as itself is dropped: a peer that
+   * replays someone else's announcement cannot speak under their name. A
+   * message from a peer not in the list yet is held until its metadata
    * arrives, since there is nobody to attribute it to.
+   *
+   * Checking a signature takes a moment, so each peer's messages are checked
+   * one after another and land in the order the peer sent them.
    */
   private deliverFromPeer = (
     peerId: string,
@@ -845,23 +910,73 @@ export class ChatRoom extends EventTarget {
       return
     }
 
+    // Taken now, with the sender: the key the sender is listed with is the one
+    // its messages are checked against and relayed with.
+    const publicKeyString = this.identityClaims.get(peerId)?.publicKeyString
+
+    if (publicKeyString === undefined) return
+
+    const previous = this.deliveries.get(peerId) ?? Promise.resolve()
+    const delivery = previous
+      .then(() =>
+        this.verifyAndDeliver(peerId, sender, publicKeyString, message)
+      )
+      .catch(error => {
+        this.reportError(error, ChatRoomErrorContext.RECEIVE_MESSAGE)
+      })
+
+    this.deliveries.set(peerId, delivery)
+
+    void delivery.then(() => {
+      if (this.deliveries.get(peerId) === delivery) {
+        this.deliveries.delete(peerId)
+      }
+    })
+  }
+
+  private verifyAndDeliver = async (
+    peerId: string,
+    sender: Peer,
+    publicKeyString: string,
+    message: UnsentMessage | UnsentInlineMedia
+  ) => {
+    const isSignedBySender = await verifyMessageSignature({
+      encryptionService: this.encryptionService,
+      publicKey: sender.publicKey,
+      scope: this.messageScope,
+      message: { ...message, authorId: sender.userId },
+    })
+
+    if (this.hasLeft) return
+
+    if (!isSignedBySender) {
+      this.adapters.logger.warn(
+        `Dropped a message from peer ${peerId} that it did not sign as itself`
+      )
+
+      return
+    }
+
     if (message.authorId !== sender.userId) {
       this.adapters.logger.warn(
         `Peer ${peerId} sent a message as another author; attributing it to the sender`
       )
     }
 
+    const verificationState = this.getSenderVerificationState(peerId, sender)
+
     const received: ReceivedMessage | ReceivedInlineMedia = {
       ...message,
       authorId: sender.userId,
       timeReceived: this.adapters.clock.now(),
-      authorVerificationState: sender.verificationState,
+      authorVerificationState: verificationState,
     }
 
-    if (sender.verificationState === PeerVerificationState.VERIFYING) {
+    if (verificationState === PeerVerificationState.VERIFYING) {
       this.awaitVerdict(peerId, received)
     }
 
+    this.authorKeys.set(sender.userId, publicKeyString)
     this.appendToMessageLog(received)
 
     if (!isInlineMedia(received)) {
@@ -869,6 +984,22 @@ export class ChatRoom extends EventTarget {
     }
 
     this.emit(ChatRoomEvent.MESSAGE_RECEIVED, { message: received, peerId })
+  }
+
+  /**
+   * Where the identity check of a message's sender stands now. The sender is
+   * as it was listed when the message arrived; if it has since left or
+   * announced another identity, it never proved the one it wrote under unless
+   * its check had already settled.
+   */
+  private getSenderVerificationState = (peerId: string, sender: Peer) => {
+    const current = findPeer(this.peers, peerId)
+
+    if (current?.userId === sender.userId) return current.verificationState
+
+    return sender.verificationState === PeerVerificationState.VERIFYING
+      ? PeerVerificationState.UNVERIFIED
+      : sender.verificationState
   }
 
   private awaitVerdict = (
@@ -945,29 +1076,28 @@ export class ChatRoom extends EventTarget {
   /**
    * Backfills an empty log with the history a peer hands over on arrival.
    *
-   * What this does and does not establish, since the answer is not obvious:
+   * What this establishes, and what it cannot:
    *
-   * - The *shape* is established. The payload arrives as `unknown`, is cut to
-   *   the most recent entries the log can hold before any of them is looked
-   *   at, and each survivor is rebuilt from validated fields only.
+   * - The *shape*. The payload arrives as `unknown`, is cut to the most recent
+   *   entries the log can hold before any of them is looked at, and each
+   *   survivor is rebuilt from validated fields only.
    * - The *sender* is a peer in the list. A transcript from a peer that has
    *   not announced itself is held until it does (see
    *   {@link applyHeldTranscript}), and dropped if it leaves first: otherwise
    *   a peer could write the history this client is shown while appearing in
    *   nobody's peer list.
-   * - The *content* is not established, and cannot be. Messages are not signed
-   *   and a user id is a public label, so the peer that answers first can
-   *   attribute anything to anyone, date it as it likes and invent messages
-   *   outright. A receiver has nothing to check against, and the identity check
-   *   that exists (see {@link verifyIdentityChallenge}) proves only that a peer
-   *   holds *a* key.
-   *   Picking whom to believe does not help either: a peer that has been
-   *   verified is one that signed its own advertised id, and requiring several
-   *   peers to agree would leave a room of two with no history at all. Closing
-   *   this needs signed messages, which is a protocol change.
+   * - The *authors*. Every entry must be signed by the key its `authorId`
+   *   derives from (see {@link verifyTranscriptEntries}), so the peer handing
+   *   history over can neither invent a message nor change, re-date or
+   *   re-attribute one. What it can still do is leave messages out, and write
+   *   messages of its own, under its own name or a key it made up.
    * - Nothing a transcript says may *act on* this client beyond showing the
    *   history. In particular an entry naming a torrent must not be able to end
    *   a seed: see {@link stopSeedingEvictedMedia}.
+   *
+   * Entries that are malformed or not signed by their author are counted (see
+   * {@link getRejectedHistoryCount}), so the user can be told that a peer
+   * tried to put words in someone's mouth.
    */
   private handleTranscript = (
     payload: unknown,
@@ -975,9 +1105,9 @@ export class ChatRoom extends EventTarget {
   ) => {
     if (!this.isFromRoomPeer(peerId)) return
 
-    // A transcript only backfills an empty log; it never overwrites messages
-    // this peer already has.
-    if (this.messageLog.length) return
+    // A transcript only backfills a log that is empty when it arrives; it
+    // never overwrites messages this peer already has.
+    if (this.hasBackfilled || this.messageLog.length) return
 
     const parsed = parseTranscript(payload, {
       limit: this.transcriptSizeLimit,
@@ -996,20 +1126,16 @@ export class ChatRoom extends EventTarget {
       )
     }
 
-    // An empty backfill changes nothing, and must not use up the chance of a
-    // later peer's: the log is still empty.
-    if (!parsed.messageLog.length) return
-
     if (!findPeer(this.peers, peerId)) {
       // Neither held for a peer known to have gone, nor beyond one per peer.
       if (!this.departedPeerIds.has(peerId)) {
-        this.heldTranscripts.set(peerId, parsed.messageLog)
+        this.heldTranscripts.set(peerId, parsed)
       }
 
       return
     }
 
-    this.applyBackfill(peerId, parsed.messageLog)
+    void this.applyBackfill(peerId, parsed)
   }
 
   /** Applies the transcript a newly listed peer handed over while unlisted. */
@@ -1020,36 +1146,63 @@ export class ChatRoom extends EventTarget {
 
     this.heldTranscripts.delete(peerId)
 
-    // Another peer's history, or a message, may have landed meanwhile.
-    if (this.messageLog.length) return
-
-    this.applyBackfill(peerId, held)
+    void this.applyBackfill(peerId, held)
   }
 
   /**
-   * Writes a listed peer's backfill into the empty log. The entries naming
-   * that peer as author are attributed to it, as if it had sent them live:
-   * see {@link attributeOwnBackfill}.
+   * Writes the entries of a listed peer's backfill whose authors signed them
+   * into the log, ahead of anything that arrived while they were being
+   * checked: the history is older than all of it.
+   *
+   * An empty backfill, or one with nothing genuine in it, changes nothing, and
+   * must not use up the chance of a later peer's.
    */
-  private applyBackfill = (
-    peerId: string,
-    entries: ParsedTranscript['messageLog']
-  ) => {
-    const sender = findPeer(this.peers, peerId)
+  private applyBackfill = async (peerId: string, parsed: ParsedTranscript) => {
+    try {
+      const { entries, rejectedCount, authorKeys } =
+        await verifyTranscriptEntries({
+          encryptionService: this.encryptionService,
+          scope: this.messageScope,
+          authorKeys: parsed.authorKeys,
+          entries: parsed.messageLog,
+        })
 
-    if (!sender) return
+      if (this.hasLeft) return
 
-    const { messageLog, attributed } = attributeOwnBackfill(entries, {
-      entryIds: new Set(entries.map(({ id }) => id)),
-      authorId: sender.userId,
-      verificationState: sender.verificationState,
-    })
+      if (rejectedCount > 0) {
+        this.adapters.logger.warn(
+          `Discarded ${rejectedCount} entries of the transcript from peer ${peerId} that their authors did not sign`
+        )
+      }
 
-    if (sender.verificationState === PeerVerificationState.VERIFYING) {
-      for (const entry of attributed) this.awaitVerdict(peerId, entry)
+      this.addRejectedHistory(parsed.malformedCount + rejectedCount)
+
+      if (!entries.length || this.hasBackfilled) return
+
+      this.hasBackfilled = true
+
+      for (const [authorId, publicKeyString] of authorKeys) {
+        this.authorKeys.set(authorId, publicKeyString)
+      }
+
+      const presentIds = new Set(this.messageLog.map(({ id }) => id))
+
+      this.setMessageLog([
+        ...entries.filter(({ id }) => !presentIds.has(id)),
+        ...this.messageLog,
+      ])
+    } catch (error) {
+      this.reportError(error, ChatRoomErrorContext.RECEIVE_TRANSCRIPT)
     }
+  }
 
-    this.setMessageLog(messageLog)
+  private addRejectedHistory = (count: number) => {
+    if (count <= 0) return
+
+    this.rejectedHistoryCount += count
+    this.emit(ChatRoomEvent.REJECTED_HISTORY_CHANGE, {
+      rejectedHistoryCount: this.rejectedHistoryCount,
+    })
   }
 
   private warnMalformed = (what: MalformedFrame, peerId: string) => {
@@ -1602,13 +1755,7 @@ export class ChatRoom extends EventTarget {
         // people in it and is already on both sides.
         this.isPrivate || this.isDirectMessageRoom || !isOwedRoomContent
           ? Promise.resolve()
-          : this.senders?.transcript(
-              this.messageLog
-                .filter(isMessageReceived)
-                .filter(({ id }) => historyIds?.has(id) ?? true)
-                .map(withoutAuthorVerification),
-              { target: peerId }
-            ),
+          : this.sendTranscript(peerId, historyIds),
 
         this.selfFileOffer && isOwedRoomContent
           ? this.senders?.fileOffer(
@@ -1626,6 +1773,46 @@ export class ChatRoom extends EventTarget {
     } catch (error) {
       this.reportError(error, ChatRoomErrorContext.GREET_PEER)
     }
+  }
+
+  /**
+   * Hands `peerId` the history, as it stood when the peer connected if it has
+   * been waiting to be listed since (`historyIds`), with the public key of
+   * each author so the peer can check every signature itself. An entry whose
+   * author's key this client does not hold could not be checked, and is left
+   * out.
+   */
+  private sendTranscript = async (
+    peerId: string,
+    historyIds: ReadonlySet<string> | undefined
+  ) => {
+    const history = this.messageLog
+      .filter(isMessageReceived)
+      .filter(({ id }) => historyIds?.has(id) ?? true)
+
+    const ownKey = history.some(({ authorId }) => authorId === this.userId)
+      ? await this.getPublicKeyString()
+      : null
+
+    const authorKeys = new Set<string>()
+    const entries: MessageTranscript['entries'] = []
+
+    for (const entry of history) {
+      const key =
+        entry.authorId === this.userId
+          ? ownKey
+          : this.authorKeys.get(entry.authorId)
+
+      if (!key) continue
+
+      authorKeys.add(key)
+      entries.push(toWireEntry(entry))
+    }
+
+    await this.senders?.transcript(
+      { authorKeys: [...authorKeys], entries },
+      { target: peerId }
+    )
   }
 
   /**
@@ -1732,11 +1919,7 @@ export class ChatRoom extends EventTarget {
     if (!this.senders) return
 
     try {
-      this.publicKeyString ??= this.encryptionService.stringifyCryptoKey(
-        this.publicKey
-      )
-
-      const publicKeyString = await this.publicKeyString
+      const publicKeyString = await this.getPublicKeyString()
 
       await this.senders?.metadata(
         {
@@ -1747,10 +1930,31 @@ export class ChatRoom extends EventTarget {
         targetPeerId ? { target: targetPeerId } : this.sendOptions()
       )
     } catch (error) {
-      // Not cached as a failure: the next announcement tries again.
-      this.publicKeyString = null
       this.reportError(error, ChatRoomErrorContext.ANNOUNCE_SELF)
     }
+  }
+
+  /**
+   * Our own public key as sent on the wire, exported once. A failed export is
+   * not cached: the next call tries again.
+   */
+  private getPublicKeyString = async () => {
+    this.publicKeyString ??= this.encryptionService.stringifyCryptoKey(
+      this.publicKey
+    )
+
+    try {
+      return await this.publicKeyString
+    } catch (error) {
+      this.publicKeyString = null
+
+      throw error
+    }
+  }
+
+  /** What every message this room sends or receives is signed for. */
+  private get messageScope(): MessageScope {
+    return { roomId: this.roomId, namespace: this.namespace }
   }
 
   private sendTypingStatus = async (

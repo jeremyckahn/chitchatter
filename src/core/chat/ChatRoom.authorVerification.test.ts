@@ -26,6 +26,9 @@ import {
   waitFor,
   settle,
   joinAll,
+  publicKeyStringOf,
+  signAs,
+  signedTranscriptOf,
 } from 'core/chat/ChatRoom.testHarness'
 
 setUpTestIdentities()
@@ -41,10 +44,12 @@ describe('ChatRoom', () => {
     /** Short enough for a test to wait out, long enough for real crypto. */
     const shortTimeout = 1_500
 
+    /** Sends a message signed, as its author, by identity `signer`. */
     const sendMessageFrom = async (
       transport: InMemoryTransport,
       id: string,
-      target: string
+      target: string,
+      signer: ClientIndex
     ) => {
       const [sendMessage] = transport.makeAction<UnsentMessage>(
         PeerAction.MESSAGE,
@@ -52,7 +57,12 @@ describe('ChatRoom', () => {
       )
 
       await sendMessage(
-        { id, text: `text of ${id}`, timeSent: 1, authorId: 'anyone' },
+        await signAs(signer, {
+          id,
+          text: `text of ${id}`,
+          timeSent: 1,
+          authorId: userIds[signer],
+        }),
         { target }
       )
     }
@@ -128,7 +138,7 @@ describe('ChatRoom', () => {
         'alice to challenge bob'
       )
 
-      await sendMessageFrom(bob.transport, 'early', 'peer-0')
+      await sendMessageFrom(bob.transport, 'early', 'peer-0', 1)
       await waitFor(
         () => alice.chatRoom.getMessageLog().length === 1,
         'the message to arrive'
@@ -173,7 +183,7 @@ describe('ChatRoom', () => {
         'alice to list mallory'
       )
 
-      await sendMessageFrom(mallory.transport, 'phish', 'peer-0')
+      await sendMessageFrom(mallory.transport, 'phish', 'peer-0', 2)
       await waitFor(
         () => alice.chatRoom.getMessageLog().length === 1,
         'the message to arrive'
@@ -186,38 +196,57 @@ describe('ChatRoom', () => {
 
     /**
      * A replayed announcement names the real user's id and key, so the peer
-     * is listed, and what it sends attributed, as that user. Only the mark
-     * tells the two apart.
+     * is listed as that user. It does not hold their private key, so nothing
+     * it sends is signed as them, and none of it may be shown under their
+     * name.
      */
-    it('marks a replayer’s messages UNVERIFIED once its challenge goes unanswered', async () => {
+    it('drops what a replayer sends, which it cannot sign as the user it replays', async () => {
+      const alice = createClient(network, 0)
+      const mallory = createRawPeer(network, 'peer-9')
+
+      await alice.chatRoom.join()
+      await announceAs(mallory, 1)
+      await waitFor(
+        () => alice.chatRoom.getPeers().length === 1,
+        'alice to list mallory as bob'
+      )
+
+      // Signed with the only key Mallory has: her own.
+      await sendMessageFrom(mallory.transport, 'replayed', 'peer-0', 2)
+      await settle()
+
+      expect(alice.chatRoom.getMessageLog()).toEqual([])
+      expect(alice.adapters.logger.warn).toHaveBeenCalledWith(
+        'Dropped a message from peer peer-9 that it did not sign as itself'
+      )
+    })
+
+    it('marks a peer’s messages UNVERIFIED once its challenge goes unanswered', async () => {
       const alice = createClient(network, 0, {
         identityVerificationTimeout: shortTimeout,
       })
       const mallory = createRawPeer(network, 'peer-9')
 
       await alice.chatRoom.join()
-      await announceAs(mallory, 1)
+      await announceAs(mallory, 2)
       await waitFor(
         () => mallory.challengesReceived.length === 1,
         'alice to challenge mallory'
       )
 
-      await sendMessageFrom(mallory.transport, 'replayed', 'peer-0')
+      await sendMessageFrom(mallory.transport, 'unproven', 'peer-0', 2)
       await waitFor(
         () => alice.chatRoom.getMessageLog().length === 1,
         'the message to arrive'
       )
 
-      expect(itemAt(alice.chatRoom.getMessageLog(), 0).authorId).toBe(
-        userIds[1]
-      )
-      expect(verificationOf(alice, 'replayed')).toBe(
+      expect(verificationOf(alice, 'unproven')).toBe(
         PeerVerificationState.VERIFYING
       )
 
       await waitFor(
         () =>
-          verificationOf(alice, 'replayed') ===
+          verificationOf(alice, 'unproven') ===
           PeerVerificationState.UNVERIFIED,
         'the unanswered challenge to time out',
         shortTimeout * 3
@@ -235,7 +264,7 @@ describe('ChatRoom', () => {
         'alice to challenge bob'
       )
 
-      await sendMessageFrom(bob.transport, 'parting', 'peer-0')
+      await sendMessageFrom(bob.transport, 'parting', 'peer-0', 1)
       await waitFor(
         () => alice.chatRoom.getMessageLog().length === 1,
         'the message to arrive'
@@ -261,7 +290,7 @@ describe('ChatRoom', () => {
         'alice to challenge bob'
       )
 
-      await sendMessageFrom(bob.transport, 'first-identity', 'peer-0')
+      await sendMessageFrom(bob.transport, 'first-identity', 'peer-0', 1)
       await waitFor(
         () => alice.chatRoom.getMessageLog().length === 1,
         'the message to arrive'
@@ -286,7 +315,7 @@ describe('ChatRoom', () => {
     describe('in a backfill', () => {
       const sendTranscriptFrom = async (
         transport: InMemoryTransport,
-        authors: Record<string, string>,
+        entries: Array<[ClientIndex, string]>,
         target: string
       ) => {
         const [sendTranscript] = transport.makeAction<DataPayload>(
@@ -295,13 +324,12 @@ describe('ChatRoom', () => {
         )
 
         await sendTranscript(
-          Object.entries(authors).map(([id, authorId]) => ({
-            id,
-            text: `text of ${id}`,
-            timeSent: 1,
-            timeReceived: 1,
-            authorId,
-          })),
+          await signedTranscriptOf(
+            entries.map(([author, id]) => [
+              author,
+              { id, text: `text of ${id}`, timeSent: 1 },
+            ])
+          ),
           { target }
         )
       }
@@ -320,7 +348,10 @@ describe('ChatRoom', () => {
         client.chatRoom.getPeers()[0]?.verificationState ===
         PeerVerificationState.VERIFIED
 
-      it('attributes the entries its verified sender wrote to it, and leaves the rest relayed', async () => {
+      it('shows every signed entry as relayed history, with no verdict, whoever wrote it', async () => {
+        // An entry stands on its author's signature, not on the identity
+        // check of the peer that relayed it: one the relaying peer wrote
+        // itself is history like any other.
         const alice = createClient(network, 0)
         const bob = createRawPeer(network, 'peer-1')
 
@@ -332,7 +363,11 @@ describe('ChatRoom', () => {
 
         await sendTranscriptFrom(
           bob.transport,
-          { own: userIds[1], others: userIds[2], 'as-alice': userIds[0] },
+          [
+            [1, 'own'],
+            [2, 'others'],
+            [0, 'by-alice'],
+          ],
           'peer-0'
         )
         await waitFor(
@@ -340,20 +375,13 @@ describe('ChatRoom', () => {
           'the backfill to land'
         )
 
-        expect(isRelayed(alice, 'own')).toBe(false)
-        expect(verificationOf(alice, 'own')).toBe(
-          PeerVerificationState.VERIFIED
-        )
-
-        // What bob says about anyone else, alice included, is still only his
-        // account of it.
-        for (const id of ['others', 'as-alice']) {
+        for (const id of ['own', 'others', 'by-alice']) {
           expect(isRelayed(alice, id)).toBe(true)
           expect(verificationOf(alice, id)).toBeUndefined()
         }
       })
 
-      it('attributes them once a sender that backfilled before announcing itself is listed and verified', async () => {
+      it('shows a backfill from a sender that announces itself late, once it is listed', async () => {
         const alice = createClient(network, 0)
         const bob = createRawPeer(network, 'peer-1')
 
@@ -362,7 +390,10 @@ describe('ChatRoom', () => {
         await alice.chatRoom.join()
         await sendTranscriptFrom(
           bob.transport,
-          { own: userIds[1], others: userIds[2] },
+          [
+            [1, 'own'],
+            [2, 'others'],
+          ],
           'peer-0'
         )
         await settle()
@@ -373,56 +404,18 @@ describe('ChatRoom', () => {
 
         await announceAs(bob, 1)
         await waitFor(
-          () =>
-            alice.chatRoom.getMessageLog().length === 2 &&
-            verificationOf(alice, 'own') === PeerVerificationState.VERIFIED,
-          'bob’s backfill to land and his own entry to take on his verdict'
+          () => alice.chatRoom.getMessageLog().length === 2,
+          'bob’s backfill to land'
         )
 
-        expect(isRelayed(alice, 'own')).toBe(false)
+        expect(isRelayed(alice, 'own')).toBe(true)
         expect(isRelayed(alice, 'others')).toBe(true)
       })
 
-      it('marks a replayer’s own entries UNVERIFIED once its challenge goes unanswered', async () => {
-        const alice = createClient(network, 0, {
-          identityVerificationTimeout: shortTimeout,
-        })
-        const mallory = createRawPeer(network, 'peer-9')
-
-        await alice.chatRoom.join()
-        await announceAs(mallory, 1)
-        await waitFor(
-          () => alice.chatRoom.getPeers().length === 1,
-          'alice to list mallory as bob'
-        )
-
-        await sendTranscriptFrom(
-          mallory.transport,
-          { 'as-bob': userIds[1] },
-          'peer-0'
-        )
-        await waitFor(
-          () => alice.chatRoom.getMessageLog().length === 1,
-          'the backfill to land'
-        )
-
-        expect(verificationOf(alice, 'as-bob')).toBe(
-          PeerVerificationState.VERIFYING
-        )
-
-        await waitFor(
-          () =>
-            verificationOf(alice, 'as-bob') ===
-            PeerVerificationState.UNVERIFIED,
-          'the unanswered challenge to time out'
-        )
-        expect(isRelayed(alice, 'as-bob')).toBe(false)
-      })
-
-      it('never shows a backfill from a peer that does not announce itself, whoever it names', async () => {
-        // Mallory hands over history "by" Bob without announcing herself.
-        // The real Bob proving his identity afterwards must not vouch for it,
-        // and nothing Mallory never put her name to may be shown at all.
+      it('never shows a backfill from a peer that does not announce itself, whoever wrote it', async () => {
+        // Mallory hands over genuine history by Bob without announcing
+        // herself. The real Bob proving his identity afterwards must not
+        // bring it into view: it came from nobody in the peer list.
         const alice = createClient(network, 0)
         const mallory = createRawPeer(network, 'peer-9')
         const bob = createRawPeer(network, 'peer-1')
@@ -430,11 +423,7 @@ describe('ChatRoom', () => {
         bob.answerChallengesWith(keyPairs[1].privateKey, userIds[1])
 
         await alice.chatRoom.join()
-        await sendTranscriptFrom(
-          mallory.transport,
-          { forged: userIds[1] },
-          'peer-0'
-        )
+        await sendTranscriptFrom(mallory.transport, [[1, 'relayed']], 'peer-0')
 
         await announceAs(bob, 1)
         await waitFor(() => isVerified(alice), 'bob to be verified')
@@ -450,6 +439,10 @@ describe('ChatRoom', () => {
 
       await joinAll(alice, bob)
       await bob.chatRoom.sendMessage('hello')
+      await waitFor(
+        () => alice.chatRoom.getMessageLog().length === 1,
+        'the message to arrive'
+      )
       await waitFor(
         () =>
           verificationOf(alice, alice.chatRoom.getMessageLog()[0]?.id ?? '') ===
@@ -471,11 +464,14 @@ describe('ChatRoom', () => {
 
       await waitFor(() => transcripts().length === 1, 'the backfill to arrive')
 
-      expect(itemAt(transcripts(), 0).data).toEqual([
-        expect.not.objectContaining({
-          authorVerificationState: expect.anything(),
-        }),
-      ])
+      expect(itemAt(transcripts(), 0).data).toEqual({
+        authorKeys: [await publicKeyStringOf(1)],
+        entries: [
+          expect.not.objectContaining({
+            authorVerificationState: expect.anything(),
+          }),
+        ],
+      })
     })
   })
 })

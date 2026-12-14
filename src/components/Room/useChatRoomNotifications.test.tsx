@@ -128,6 +128,8 @@ const expectedAlerts: Record<ChatRoomErrorContext, boolean> = {
   [ChatRoomErrorContext.REFRESH_CONNECTION_TYPES]: false,
   [ChatRoomErrorContext.SEND_TYPING_STATUS]: false,
   [ChatRoomErrorContext.STOP_SEEDING]: false,
+  [ChatRoomErrorContext.RECEIVE_MESSAGE]: false,
+  [ChatRoomErrorContext.RECEIVE_TRANSCRIPT]: false,
   [ChatRoomErrorContext.LEAVE]: false,
 }
 

@@ -82,21 +82,22 @@ export interface SharedPeerNameContext extends NameResolutionContext {
 }
 
 /**
- * Whether the sender of `message` has proven it holds the key behind
- * `message.authorId`: a live (non-relayed) message from a VERIFIED peer, or
- * one of this client's own messages (`authorId === selfUserId` with no
- * verification verdict and not relayed).
+ * Whether the author of `message` has proven it holds the key behind
+ * `message.authorId`: a live message from a VERIFIED peer, a relayed entry
+ * (transcript backfill), or one of this client's own messages
+ * (`authorId === selfUserId` with no verification verdict).
  *
- * A relayed entry (transcript backfill) can name any author id with no
- * signature behind it, and an unverified, still-verifying, or verdict-less
- * remote message has not proven its key.
+ * A relayed entry is only accepted once its signature has been checked
+ * against the key its author id derives from, so its author is proven
+ * whoever relayed it. An unverified, still-verifying, or verdict-less live
+ * message has not proven its key.
  */
 export const isMessageAuthorKeyProven = (
   message: Message | InlineMedia,
   selfUserId: string
 ): boolean => {
   if (!isMessageReceived(message)) return message.authorId === selfUserId
-  if (message.isRelayed === true) return false
+  if (message.isRelayed === true) return true
 
   return (
     message.authorVerificationState === PeerVerificationState.VERIFIED ||

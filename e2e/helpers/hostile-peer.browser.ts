@@ -11,7 +11,8 @@
  */
 import { trackerUrls } from 'config/trackerUrls'
 import { deriveUserIdFromKey } from 'core/chat/identity'
-import { UserMetadata } from 'core/chat/protocol'
+import { signMessage, UnsignedEntry } from 'core/chat/messageSignature'
+import { MessageTranscript, UserMetadata } from 'core/chat/protocol'
 import { encryption } from 'core/crypto/Encryption'
 import { isRecord } from 'core/lib/type-guards'
 import { PeerAction } from 'core/models/network'
@@ -44,6 +45,38 @@ const rtcConfig: RTCConfiguration = { iceServers: [] }
  * point is to send what a well-behaved client never would.
  */
 export type ForgedTranscriptEntry = { [field: string]: string | number }
+
+/** A transcript as a hostile peer sends it: the keys, and entries of any shape. */
+type ForgedTranscript = {
+  authorKeys: string[]
+  entries: ForgedTranscriptEntry[]
+}
+
+/**
+ * The fields of `entry` an author signs, or `null` if they are not the types a
+ * signature covers: such an entry is sent unsigned, as it is.
+ */
+const toUnsignedEntry = (
+  entry: ForgedTranscriptEntry
+): UnsignedEntry | null => {
+  const { id, timeSent, authorId, text, magnetURI, fileKey } = entry
+
+  if (
+    typeof id !== 'string' ||
+    typeof timeSent !== 'number' ||
+    typeof authorId !== 'string'
+  ) {
+    return null
+  }
+
+  if (typeof text === 'string') return { id, timeSent, authorId, text }
+
+  if (typeof magnetURI === 'string' && typeof fileKey === 'string') {
+    return { id, timeSent, authorId, magnetURI, fileKey }
+  }
+
+  return null
+}
 
 /**
  * Whatever a peer attaches to a stream it sends. The receiver gets it
@@ -140,7 +173,7 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     ActionNamespace.GROUP
   )
 
-  const [sendTranscript] = transport.makeAction<ForgedTranscriptEntry[]>(
+  const [sendTranscript] = transport.makeAction<ForgedTranscript>(
     PeerAction.MESSAGE_TRANSCRIPT,
     ActionNamespace.GROUP
   )
@@ -152,10 +185,39 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     PeerAction.MESSAGE,
     ActionNamespace.GROUP
   )
-  const [, onTranscript] = transport.makeAction<ForgedTranscriptEntry[]>(
+  const [, onTranscript] = transport.makeAction<MessageTranscript>(
     PeerAction.MESSAGE_TRANSCRIPT,
     ActionNamespace.GROUP
   )
+
+  /** What every message in this room is signed for, as the app signs it. */
+  const scope = { roomId, namespace: ActionNamespace.GROUP }
+
+  /**
+   * The key pair this peer signs with, made on first use: whatever identity it
+   * announces, this is the only private key it holds.
+   */
+  let ownKeys:
+    | Promise<{
+        keyPair: CryptoKeyPair
+        userId: string
+        publicKeyString: string
+      }>
+    | undefined
+
+  const getOwnKeys = () => {
+    ownKeys ??= (async () => {
+      const keyPair = await encryption.generateKeyPair()
+
+      return {
+        keyPair,
+        userId: await deriveUserIdFromKey(encryption, keyPair.publicKey),
+        publicKeyString: await encryption.stringifyCryptoKey(keyPair.publicKey),
+      }
+    })()
+
+    return ownKeys
+  }
 
   // Every announcement a peer sent this one, verbatim: what a replay re-sends.
   const overheard: UserMetadata[] = []
@@ -188,7 +250,7 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     })
   }
 
-  let forgedTranscript: ForgedTranscriptEntry[] | undefined
+  let forgedTranscript: ForgedTranscript | undefined
 
   // The audio this peer pushes to every peer, and to each newcomer, once it is
   // playing one: what an attacker with an oscillator and no microphone sends.
@@ -240,9 +302,9 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
   })
 
   // Inline media entries carry no text, and are left out.
-  onTranscript(entries => {
+  onTranscript(({ entries }) => {
     const texts = entries.flatMap(entry =>
-      typeof entry['text'] === 'string' ? [entry['text']] : []
+      'text' in entry && typeof entry.text === 'string' ? [entry.text] : []
     )
 
     received.transcripts.push(texts)
@@ -290,14 +352,41 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     /**
      * Hands `entries` over as the room's history, to everyone already here and
      * to each peer that arrives later, as a client does when it greets one.
+     *
+     * It signs what it can, as a real attacker would: each entry it names its
+     * own key's user id as the author of, with its own key, which it hands
+     * over with them. Every other entry goes as written, with whatever
+     * `signature` field it was given, or none: this peer holds nobody else's
+     * private key.
      */
     serveTranscript: async (entries: ForgedTranscriptEntry[]) => {
-      forgedTranscript = entries
+      const { keyPair, userId, publicKeyString } = await getOwnKeys()
+
+      const signed = await Promise.all(
+        entries.map(async entry => {
+          const unsigned = toUnsignedEntry(entry)
+
+          if (!unsigned || unsigned.authorId !== userId) return entry
+
+          const { signature } = await signMessage({
+            encryptionService: encryption,
+            privateKey: keyPair.privateKey,
+            scope,
+            message: unsigned,
+          })
+
+          return { ...entry, signature }
+        })
+      )
+
+      const transcript = { authorKeys: [publicKeyString], entries: signed }
+
+      forgedTranscript = transcript
 
       await Promise.all(
         transport
           .getPeers()
-          .map(peerId => sendTranscript(entries, { target: peerId }))
+          .map(peerId => sendTranscript(transcript, { target: peerId }))
       )
     },
 
@@ -317,14 +406,9 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
      * challenge that follows, so the room lists it as unverified.
      */
     announceSelf: async (): Promise<OwnIdentity> => {
-      const { publicKey } = await encryption.generateKeyPair()
-      const userId = await deriveUserIdFromKey(encryption, publicKey)
+      const { userId, publicKeyString } = await getOwnKeys()
 
-      await announce({
-        userId,
-        customUsername: '',
-        publicKeyString: await encryption.stringifyCryptoKey(publicKey),
-      })
+      await announce({ userId, customUsername: '', publicKeyString })
 
       return { userId, peerName: getPeerName(userId) }
     },
@@ -334,14 +418,9 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
      * own: the most a peer can do without that user's private key.
      */
     impersonate: async (userId: string): Promise<OwnIdentity> => {
-      const { publicKey } = await encryption.generateKeyPair()
-      const ownUserId = await deriveUserIdFromKey(encryption, publicKey)
+      const { userId: ownUserId, publicKeyString } = await getOwnKeys()
 
-      await announce({
-        userId,
-        customUsername: '',
-        publicKeyString: await encryption.stringifyCryptoKey(publicKey),
-      })
+      await announce({ userId, customUsername: '', publicKeyString })
 
       return { userId: ownUserId, peerName: getPeerName(ownUserId) }
     },
@@ -358,14 +437,29 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
       await announce(captured)
     },
 
-    /** Sends a live message naming `authorId`, whoever that is, as author. */
-    sendMessage: (text: string, authorId: string) =>
-      sendMessage({
-        id: crypto.randomUUID(),
-        text,
-        timeSent: Date.now(),
-        authorId,
-      }),
+    /**
+     * Sends a live message naming `authorId`, whoever that is, as author.
+     *
+     * It is signed with this peer's own key, as written by the user id that
+     * key derives: the best a peer without the named author's private key can
+     * do, and what passes when the room lists it under that key.
+     */
+    sendMessage: async (text: string, authorId: string) => {
+      const { keyPair, userId } = await getOwnKeys()
+      const signed = await signMessage({
+        encryptionService: encryption,
+        privateKey: keyPair.privateKey,
+        scope,
+        message: {
+          id: crypto.randomUUID(),
+          text,
+          timeSent: Date.now(),
+          authorId: userId,
+        },
+      })
+
+      await sendMessage({ ...signed, authorId })
+    },
 
     /**
      * Plays a tone into every peer's browser, and every newcomer's, tagged with

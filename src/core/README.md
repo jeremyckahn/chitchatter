@@ -159,12 +159,22 @@ so nothing rides along, and a frame that fails is dropped with a warning rather
 than thrown on. A new action that carries chat content belongs behind one of
 these parsers, not behind a type annotation on its handler.
 
-Two limits on what that gives you:
+What that gives you, and what it does not:
 
-- **Shape, not truth.** Messages are not signed and a user id is a public label,
-  so a well-formed message proves nothing about who wrote it, when, or whether
-  it was ever sent. The same holds for a live message as for a transcript
-  entry. Do not build a feature that treats `authorId` as authenticated.
+- **Shape, then signature.** A parser checks shape only. Truth comes from the
+  signature every text and inline-media message carries
+  (`chat/messageSignature.ts`): its author signs the room, the namespace, the
+  id, the author id, the time and the content with the identity key the author
+  id is derived from. A live message is checked against the key of the peer
+  that sent it and attributed to that peer; a transcript entry is checked
+  against the key, among the `authorKeys` the transcript carries, that derives
+  the entry's `authorId`. Anything that fails is dropped before it reaches the
+  log, and failed history is counted (`getRejectedHistoryCount`) so a host can
+  say so. A new kind of chat content must be signed the same way, with its own
+  `SignedContentKind`. What a signature does not prove is that the author is
+  anyone in particular: a key pair is free to make, so a relayed entry is
+  shown under its author's generated name, never as verified, and the history
+  a newcomer sees is still the one peer's selection of what was said.
 - **A magnet URI is not a magnet.** The string reaches WebTorrent's `add`, which
   also fetches `http(s)` URLs and follows `ws`/`xs` sources, so
   `chat/magnetUri.ts` admits only the shape a client of this app writes.

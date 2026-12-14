@@ -6,16 +6,14 @@ import { itemAt } from '../../src/test-utils/itemAt'
 /**
  * The history a newcomer to a public room is handed by a peer already there.
  *
- * The peer that hands it over is the authority on what it said itself, so its
- * own messages are judged like anything it sends live: no flag once it is
- * verified. What it says anyone else wrote is only its account of them, and is
- * flagged as relayed.
+ * Every entry carries its author's signature, so it is shown under its author
+ * whichever peer handed it over, with no flag. A divider sets the history
+ * apart from what is said once the newcomer is here.
  */
 
 const connectionTimeout = 25_000
 
-const relayedMessageLabel =
-  'This message was sent before you joined, and another peer relayed it to you. Its sender cannot be verified, so it may not be from who it says. Be careful with what you share.'
+const historyDividerLabel = 'Messages above were sent before you joined'
 
 const unverifiedAuthorLabel =
   'The sender of this message could not be verified with public-key cryptography. They may be misrepresenting themself. Be careful with what you share.'
@@ -28,6 +26,29 @@ const transcriptMessage = (page: Page, text: string): Locator =>
 
 const badges = (page: Page, label: string): Locator =>
   page.locator('.Message').locator(`[aria-label="${label}"]`)
+
+/**
+ * The transcript as it reads: which of `texts` each message holds, and where
+ * the divider is.
+ */
+const transcriptOrder = async (
+  page: Page,
+  texts: string[]
+): Promise<Array<string | undefined>> => {
+  const contents = await page
+    .locator('.Message, .HistoryDivider')
+    .evaluateAll(elements =>
+      elements.map(element =>
+        element.classList.contains('HistoryDivider')
+          ? null
+          : (element.textContent ?? '')
+      )
+    )
+
+  return contents.map(content =>
+    content === null ? 'divider' : texts.find(text => content.includes(text))
+  )
+}
 
 const verifiedPeers = (page: Page): Locator =>
   page
@@ -44,7 +65,7 @@ test.describe('Backfilled history', () => {
     contexts = []
   })
 
-  test('flags only what the peer that sent it says others wrote', async ({
+  test('is shown under its authors, unflagged, above a divider', async ({
     browser,
   }) => {
     const pages: Page[] = []
@@ -89,18 +110,20 @@ test.describe('Backfilled history', () => {
       timeout: connectionTimeout,
     })
 
-    // Bob's history came from Alice or Carol, whichever answered first: that
-    // peer's own message carries no flag, and the other's is relayed.
-    await expect(badges(bob, relayedMessageLabel)).toHaveCount(1)
+    // Bob's history came from Alice or Carol, whichever answered first, and
+    // both messages are signed by their authors: neither is flagged.
     await expect(badges(bob, unverifiedAuthorLabel)).toHaveCount(0)
+    await expect(bob.getByText(historyDividerLabel)).toHaveCount(1)
 
-    // Messages sent live once Bob is here carry no flag at all.
+    // What is said once Bob is here goes below the divider.
     const welcome = 'Welcome, Bob!'
 
     await sendMessage(alice, welcome)
     await expect(transcriptMessage(bob, welcome)).toBeVisible({
       timeout: connectionTimeout,
     })
-    await expect(badges(bob, relayedMessageLabel)).toHaveCount(1)
+    expect(await transcriptOrder(bob, [fromAlice, fromCarol, welcome])).toEqual(
+      [fromAlice, fromCarol, 'divider', welcome]
+    )
   })
 })

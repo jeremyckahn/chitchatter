@@ -12,8 +12,14 @@ import { ChatRoom } from 'core/chat/ChatRoom'
 import { getMagnetKey } from 'core/chat/magnetUri'
 import { deriveUserIdFromKey, signIdentityChallenge } from 'core/chat/identity'
 import {
+  MessageScope,
+  signMessage,
+  UnsignedEntry,
+} from 'core/chat/messageSignature'
+import {
   IdentityChallenge,
   IdentityProof,
+  MessageTranscript,
   UserMetadata,
 } from 'core/chat/protocol'
 import { encryption } from 'core/crypto/Encryption'
@@ -79,6 +85,52 @@ export const makeIds = (): IdAdapter => {
 }
 
 export const roomId = 'test-room'
+
+/** `Omit` applied to each member of a union, rather than to their overlap. */
+type WithoutAuthor<T> = T extends unknown ? Omit<T, 'authorId'> : never
+
+/** What a group room of these tests signs its messages for. */
+export const groupScope: MessageScope = {
+  roomId,
+  namespace: ActionNamespace.GROUP,
+}
+
+/** Signs `message` as the client with identity `index` does its own. */
+export const signAs = <T extends UnsignedEntry>(
+  index: ClientIndex,
+  message: T,
+  scope: MessageScope = groupScope
+) =>
+  signMessage({
+    encryptionService: encryption,
+    privateKey: keyPairs[index].privateKey,
+    scope,
+    message,
+  })
+
+/** The public key of identity `index`, as it is sent on the wire. */
+export const publicKeyStringOf = (index: ClientIndex) =>
+  encryption.stringifyCryptoKey(keyPairs[index].publicKey)
+
+/**
+ * A transcript as an honest peer hands it over: each entry signed by the
+ * identity it is paired with, which is also its author, and the public key of
+ * every author.
+ */
+export const signedTranscriptOf = async (
+  entries: Array<[ClientIndex, WithoutAuthor<UnsignedEntry>]>
+): Promise<MessageTranscript> => {
+  const authors = [...new Set(entries.map(([index]) => index))]
+
+  return {
+    authorKeys: await Promise.all(authors.map(publicKeyStringOf)),
+    entries: await Promise.all(
+      entries.map(([index, entry]) =>
+        signAs(index, { ...entry, authorId: userIds[index] })
+      )
+    ),
+  }
+}
 
 /**
  * A well-formed key for payloads a test peer sends by hand. Hostile fixtures
