@@ -24,6 +24,7 @@ import {
   createClient,
   createRawPeer,
   waitFor,
+  settle,
   joinAll,
 } from 'core/chat/ChatRoom.testHarness'
 
@@ -364,19 +365,18 @@ describe('ChatRoom', () => {
           { own: userIds[1], others: userIds[2] },
           'peer-0'
         )
-        await waitFor(
-          () => alice.chatRoom.getMessageLog().length === 2,
-          'the backfill to land'
-        )
+        await settle()
 
-        // Nobody is listed for the connection yet, so there is no one to
-        // attribute anything to.
-        expect(isRelayed(alice, 'own')).toBe(true)
+        // Nobody is listed for the connection yet, so the backfill is held
+        // rather than shown.
+        expect(alice.chatRoom.getMessageLog()).toEqual([])
 
         await announceAs(bob, 1)
         await waitFor(
-          () => verificationOf(alice, 'own') === PeerVerificationState.VERIFIED,
-          'bob’s own entry to take on his verdict'
+          () =>
+            alice.chatRoom.getMessageLog().length === 2 &&
+            verificationOf(alice, 'own') === PeerVerificationState.VERIFIED,
+          'bob’s backfill to land and his own entry to take on his verdict'
         )
 
         expect(isRelayed(alice, 'own')).toBe(false)
@@ -419,9 +419,10 @@ describe('ChatRoom', () => {
         expect(isRelayed(alice, 'as-bob')).toBe(false)
       })
 
-      it('never attributes entries to a peer other than the one that sent them', async () => {
+      it('never shows a backfill from a peer that does not announce itself, whoever it names', async () => {
         // Mallory hands over history "by" Bob without announcing herself.
-        // The real Bob proving his identity afterwards must not vouch for it.
+        // The real Bob proving his identity afterwards must not vouch for it,
+        // and nothing Mallory never put her name to may be shown at all.
         const alice = createClient(network, 0)
         const mallory = createRawPeer(network, 'peer-9')
         const bob = createRawPeer(network, 'peer-1')
@@ -434,16 +435,12 @@ describe('ChatRoom', () => {
           { forged: userIds[1] },
           'peer-0'
         )
-        await waitFor(
-          () => alice.chatRoom.getMessageLog().length === 1,
-          'the backfill to land'
-        )
 
         await announceAs(bob, 1)
         await waitFor(() => isVerified(alice), 'bob to be verified')
+        await settle()
 
-        expect(isRelayed(alice, 'forged')).toBe(true)
-        expect(verificationOf(alice, 'forged')).toBeUndefined()
+        expect(alice.chatRoom.getMessageLog()).toEqual([])
       })
     })
 

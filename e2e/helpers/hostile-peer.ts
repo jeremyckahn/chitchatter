@@ -73,7 +73,9 @@ export interface HostilePeerSession {
   claim: (file: FileReference, isAllInlineMedia?: boolean) => Promise<void>
   /**
    * Answers as the room's history, to the peers here now and to any that join:
-   * the transcript a newcomer to a public room is backfilled with.
+   * the transcript a newcomer to a public room is backfilled with. A peer
+   * applies it only once it lists this one, so it waits on
+   * {@link HostilePeerSession.announceSelf} or another announcement.
    */
   serveTranscript: (entries: ForgedTranscriptEntry[]) => Promise<void>
   /** Withdraws this peer's file offer. */

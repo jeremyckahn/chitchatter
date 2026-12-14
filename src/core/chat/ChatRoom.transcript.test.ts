@@ -23,6 +23,9 @@ import {
   settle,
   joinAll,
   makeIds,
+  Client,
+  createRawPeer,
+  metadataOf,
 } from 'core/chat/ChatRoom.testHarness'
 
 setUpTestIdentities()
@@ -33,6 +36,30 @@ describe('ChatRoom', () => {
   beforeEach(() => {
     network = createInMemoryNetwork()
   })
+
+  /** Puts a transcript on the wire as `transport`'s peer, unchecked. */
+  const sendTranscriptFrom = async (
+    transport: InMemoryTransport,
+    payload: DataPayload
+  ) => {
+    const [sendTranscript] = transport.makeAction<DataPayload>(
+      PeerAction.MESSAGE_TRANSCRIPT,
+      ActionNamespace.GROUP
+    )
+
+    await sendTranscript(payload)
+  }
+
+  const historyEntry = (id: string): ReceivedMessage => ({
+    id,
+    text: `text of ${id}`,
+    timeSent: 0,
+    timeReceived: 0,
+    authorId: userIds[2],
+  })
+
+  const logIds = (client: Client) =>
+    client.chatRoom.getMessageLog().map(({ id }) => id)
 
   describe('transcript backfill', () => {
     it('hands history to a peer joining a public room', async () => {
@@ -89,13 +116,10 @@ describe('ChatRoom', () => {
           authorId: 'user-9',
         },
       ]
-      const impostor = new InMemoryTransport(network, 'peer-9')
-      const [sendTranscript] = impostor.makeAction<any>(
-        PeerAction.MESSAGE_TRANSCRIPT,
-        ActionNamespace.GROUP
-      )
+      const impostor = createRawPeer(network, 'peer-9')
 
-      await sendTranscript(transcript)
+      await impostor.announce(await metadataOf(2))
+      await sendTranscriptFrom(impostor.transport, transcript)
       await settle()
 
       expect(alice.chatRoom.getMessageLog()).toHaveLength(1)
@@ -117,13 +141,10 @@ describe('ChatRoom', () => {
         fileKey: peerFileKey,
       }
 
-      const impostor = new InMemoryTransport(network, 'peer-9')
-      const [sendTranscript] = impostor.makeAction<DataPayload>(
-        PeerAction.MESSAGE_TRANSCRIPT,
-        ActionNamespace.GROUP
-      )
+      const impostor = createRawPeer(network, 'peer-9')
 
-      await sendTranscript([
+      await impostor.announce(await metadataOf(2))
+      await sendTranscriptFrom(impostor.transport, [
         { ...envelope, id: 'text', text: 'hello' },
         // What a peer on an older version backfills
         { ...envelope, id: 'keyless', magnetURI: magnetFor('legacy') },
@@ -139,6 +160,100 @@ describe('ChatRoom', () => {
       expect(alice.adapters.logger.warn).toHaveBeenCalledWith(
         'Discarded 2 entries of the transcript from peer peer-9'
       )
+    })
+  })
+
+  describe('a backfill from a peer that has not announced itself', () => {
+    it('is never shown while the peer stays out of the peer list', async () => {
+      const alice = createClient(network, 0)
+      const hidden = createRawPeer(network, 'peer-9')
+
+      await alice.chatRoom.join()
+      await sendTranscriptFrom(hidden.transport, [historyEntry('invisible')])
+      await settle()
+
+      expect(alice.chatRoom.getPeers()).toEqual([])
+      expect(alice.chatRoom.getMessageLog()).toEqual([])
+    })
+
+    it('is shown once the peer announces itself', async () => {
+      const alice = createClient(network, 0)
+      const late = createRawPeer(network, 'peer-9')
+
+      await alice.chatRoom.join()
+      await sendTranscriptFrom(late.transport, [historyEntry('held')])
+      await settle()
+
+      expect(alice.chatRoom.getMessageLog()).toEqual([])
+
+      await late.announce(await metadataOf(2))
+      await waitFor(
+        () => logIds(alice).length === 1,
+        'the held backfill to land'
+      )
+
+      expect(logIds(alice)).toEqual(['held'])
+    })
+
+    it('keeps only the latest one the peer sent', async () => {
+      const alice = createClient(network, 0)
+      const late = createRawPeer(network, 'peer-9')
+
+      await alice.chatRoom.join()
+      await sendTranscriptFrom(late.transport, [historyEntry('first')])
+      await sendTranscriptFrom(late.transport, [historyEntry('second')])
+      await late.announce(await metadataOf(2))
+      await waitFor(() => logIds(alice).length > 0, 'the held backfill to land')
+      await settle()
+
+      expect(logIds(alice)).toEqual(['second'])
+    })
+
+    it('is dropped when the peer leaves without announcing itself, leaving room for another', async () => {
+      const alice = createClient(network, 0)
+      const hidden = createRawPeer(network, 'peer-9')
+
+      await alice.chatRoom.join()
+      await sendTranscriptFrom(hidden.transport, [historyEntry('abandoned')])
+      await settle()
+
+      hidden.transport.leaveRoom()
+
+      const honest = createRawPeer(network, 'peer-8')
+
+      await honest.announce(await metadataOf(1))
+      await sendTranscriptFrom(honest.transport, [historyEntry('honest')])
+      await waitFor(
+        () => logIds(alice).length > 0,
+        'the honest backfill to land'
+      )
+      await settle()
+
+      expect(logIds(alice)).toEqual(['honest'])
+    })
+
+    it('is not shown once another listed peer has backfilled the log', async () => {
+      const alice = createClient(network, 0)
+      const late = createRawPeer(network, 'peer-9')
+      const listed = createRawPeer(network, 'peer-8')
+
+      await alice.chatRoom.join()
+      await sendTranscriptFrom(late.transport, [historyEntry('late')])
+      await listed.announce(await metadataOf(1))
+      await sendTranscriptFrom(listed.transport, [historyEntry('listed')])
+      await waitFor(
+        () => logIds(alice).length > 0,
+        'the listed peer’s backfill to land'
+      )
+
+      await late.announce(await metadataOf(2))
+      await waitFor(
+        () => alice.chatRoom.getPeers().length === 2,
+        'the late peer to be listed'
+      )
+      await settle()
+
+      expect(logIds(alice)).toEqual(['listed'])
     })
   })
 

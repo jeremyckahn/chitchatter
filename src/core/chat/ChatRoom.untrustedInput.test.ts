@@ -56,32 +56,44 @@ describe('ChatRoom', () => {
     const createHostilePeer = (index = 9) => {
       const transport = new InMemoryTransport(network, `peer-${index}`)
 
+      /** Announces Mallory with an identity of her own, so she is listed. */
+      const announce = async () => {
+        const [sendMetadata] = transport.makeAction<UserMetadata>(
+          PeerAction.PEER_METADATA,
+          ActionNamespace.GROUP
+        )
+
+        await sendMetadata({
+          userId: userIds[2],
+          customUsername: 'Mallory',
+          publicKeyString: await encryption.stringifyCryptoKey(
+            keyPairs[2].publicKey
+          ),
+        })
+      }
+
+      const send = async (peerAction: PeerAction, payload: unknown) => {
+        const [sendFrame] = transport.makeAction<DataPayload>(
+          peerAction,
+          ActionNamespace.GROUP
+        )
+
+        // Sound only because this helper exists to defeat the type: it is how
+        // a frame the protocol never promised to be well-formed is injected.
+        await sendFrame(payload as DataPayload)
+      }
+
       return {
         transport,
-        /** Announces Mallory with an identity of her own, so she is listed. */
-        announce: async () => {
-          const [sendMetadata] = transport.makeAction<UserMetadata>(
-            PeerAction.PEER_METADATA,
-            ActionNamespace.GROUP
-          )
-
-          await sendMetadata({
-            userId: userIds[2],
-            customUsername: 'Mallory',
-            publicKeyString: await encryption.stringifyCryptoKey(
-              keyPairs[2].publicKey
-            ),
-          })
-        },
-        send: async (peerAction: PeerAction, payload: unknown) => {
-          const [send] = transport.makeAction<DataPayload>(
-            peerAction,
-            ActionNamespace.GROUP
-          )
-
-          // Sound only because this helper exists to defeat the type: it is how
-          // a frame the protocol never promised to be well-formed is injected.
-          await send(payload as DataPayload)
+        announce,
+        send,
+        /**
+         * Hands over `payload` as the room's history, having announced Mallory
+         * first: a transcript is only ever applied from a peer in the list.
+         */
+        sendTranscript: async (payload: unknown) => {
+          await announce()
+          await send(PeerAction.MESSAGE_TRANSCRIPT, payload)
         },
       }
     }
@@ -126,9 +138,7 @@ describe('ChatRoom', () => {
         await alice.chatRoom.join()
 
         for (const payload of [null, 'text', 42, true, {}, { length: 3 }]) {
-          await expect(
-            mallory.send(PeerAction.MESSAGE_TRANSCRIPT, payload)
-          ).resolves.toBeUndefined()
+          await expect(mallory.sendTranscript(payload)).resolves.toBeUndefined()
         }
 
         await settle()
@@ -142,7 +152,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('first'),
           null,
           'a string',
@@ -182,7 +192,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('bad-time', { timeSent }),
           textEntry('good'),
         ])
@@ -199,7 +209,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('extra', { isAdmin: true, nested: { deep: 1 } }),
         ])
         await settle()
@@ -222,7 +232,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('vouched', {
             authorVerificationState: PeerVerificationState.VERIFIED,
           }),
@@ -247,7 +257,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('from-someone'),
           textEntry('from-alice', { authorId: userIds[0] }),
           textEntry('denied', { isRelayed: false }),
@@ -268,7 +278,7 @@ describe('ChatRoom', () => {
         const mallory = createHostilePeer()
 
         await alice.chatRoom.join()
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [textEntry('old')])
+        await mallory.sendTranscript([textEntry('old')])
         await waitFor(
           () => alice.chatRoom.getMessageLog().length === 1,
           'the backfill to land'
@@ -303,7 +313,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('smuggler', { magnetURI: magnetFor('smuggled') }),
           textEntry('kept'),
         ])
@@ -323,7 +333,7 @@ describe('ChatRoom', () => {
 
         const before = Date.now()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('claims-the-past', { timeReceived: 5 }),
         ])
         await settle()
@@ -343,7 +353,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('too-long', {
             text: 'x'.repeat(messageCharacterSizeLimit + 1),
           }),
@@ -364,7 +374,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('x'.repeat(10_000)),
           textEntry('long-author', { authorId: 'x'.repeat(10_000) }),
           textEntry('fine'),
@@ -383,7 +393,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('same', { text: 'original' }),
           textEntry('same', { text: 'replacement' }),
           textEntry('other'),
@@ -406,7 +416,7 @@ describe('ChatRoom', () => {
           mediaEntry(`media-${i}`, magnetFor(`media-${i}`))
         )
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, media)
+        await mallory.sendTranscript(media)
         await settle()
 
         expect(alice.chatRoom.getMessageLog().map(({ id }) => id)).toEqual(
@@ -438,7 +448,7 @@ describe('ChatRoom', () => {
 
         expect(victimsMagnet).toBe(magnetFor('peer-0'))
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           mediaEntry('names-the-file', victimsMagnet),
           ...Array.from({ length: entryLimit }, (_, i) =>
             textEntry(`pad-${i}`)
@@ -464,7 +474,7 @@ describe('ChatRoom', () => {
 
         const victimsMagnet = alice.chatRoom.getSelfFileOfferMagnetUri()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           mediaEntry('names-the-file', victimsMagnet),
           ...Array.from({ length: entryLimit - 1 }, (_, i) =>
             textEntry(`pad-${i}`)
@@ -495,7 +505,7 @@ describe('ChatRoom', () => {
         const original = magnetFor('dup-media')
         const alternate = alternateMagnetFor('dup-media')
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           mediaEntry('m1', original),
           mediaEntry('m2', alternate),
           textEntry('pad-1'),
@@ -520,7 +530,7 @@ describe('ChatRoom', () => {
         const original = magnetFor('evict-once')
         const alternate = alternateMagnetFor('evict-once')
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           mediaEntry('m1', original),
           mediaEntry('m2', alternate),
           textEntry('pad-1'),
@@ -566,7 +576,7 @@ describe('ChatRoom', () => {
           alternate
         )
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           mediaEntry('evicted-img', original),
           textEntry('pad-1'),
           textEntry('pad-2'),
@@ -595,8 +605,8 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [])
-        await honest.send(PeerAction.MESSAGE_TRANSCRIPT, [textEntry('history')])
+        await mallory.sendTranscript([])
+        await honest.sendTranscript([textEntry('history')])
         await settle()
 
         expect(alice.chatRoom.getMessageLog().map(({ id }) => id)).toEqual([
@@ -615,7 +625,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('invented', {
             authorId: userIds[1],
             text: 'something user-1 never said',
@@ -695,7 +705,7 @@ describe('ChatRoom', () => {
 
           await alice.chatRoom.join()
 
-          await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+          await mallory.sendTranscript([
             mediaEntry('unsafe', magnetURI),
             textEntry('kept'),
           ])
@@ -757,9 +767,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
-          mediaEntry('ok', magnetURI),
-        ])
+        await mallory.sendTranscript([mediaEntry('ok', magnetURI)])
         await settle()
 
         expect(alice.chatRoom.getMessageLog()).toMatchObject([
@@ -1315,7 +1323,7 @@ describe('ChatRoom', () => {
 
           const mallory = createHostilePeer()
 
-          await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+          await mallory.sendTranscript([
             mediaEntry('names-the-share', magnetFor('peer-0')),
           ])
           await settle()

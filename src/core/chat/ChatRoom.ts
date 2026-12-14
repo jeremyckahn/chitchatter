@@ -35,6 +35,7 @@ import {
   UserMetadata,
 } from 'core/chat/protocol'
 import {
+  ParsedTranscript,
   parseFileOfferMetadata,
   parseIdentityChallenge,
   parseIdentityProof,
@@ -280,13 +281,12 @@ export class ChatRoom extends EventTarget {
   > = new Map()
 
   /**
-   * The backfill this client accepted, until the entries its sender wrote
-   * itself have been attributed to it: see {@link attributeOwnBackfillOf}. A
-   * transcript can arrive before its sender's metadata does, and only the
-   * peer list says who that sender is.
+   * The latest backfill each peer not listed yet handed over, already parsed
+   * and cut to the transcript limit. A transcript is applied only once its
+   * sender is listed: see {@link handleTranscript}.
    */
-  private pendingBackfill: { peerId: string; entryIds: Set<string> } | null =
-    null
+  private heldTranscripts: Map<string, ParsedTranscript['messageLog']> =
+    new Map()
 
   /** Our own public key as sent on the wire, exported once and reused. */
   private publicKeyString: Promise<string> | null = null
@@ -476,7 +476,7 @@ export class ChatRoom extends EventTarget {
     this.messagesForUnlistedPeers.clear()
     this.peersBeingHandedOver.clear()
     this.messagesAwaitingVerdict.clear()
-    this.pendingBackfill = null
+    this.heldTranscripts.clear()
 
     if (this.isTyping) {
       await this.sendTypingStatus(false)
@@ -950,12 +950,17 @@ export class ChatRoom extends EventTarget {
    * - The *shape* is established. The payload arrives as `unknown`, is cut to
    *   the most recent entries the log can hold before any of them is looked
    *   at, and each survivor is rebuilt from validated fields only.
-   * - The *content* is not, and cannot be. Messages are not signed and a user
-   *   id is a public label, so the peer that answers first can attribute
-   *   anything to anyone, date it as it likes and invent messages outright. A
-   *   receiver has nothing to check against, and the identity check that exists
-   *   (see {@link verifyIdentityChallenge}) proves only that a peer holds *a*
-   *   key.
+   * - The *sender* is a peer in the list. A transcript from a peer that has
+   *   not announced itself is held until it does (see
+   *   {@link applyHeldTranscript}), and dropped if it leaves first: otherwise
+   *   a peer could write the history this client is shown while appearing in
+   *   nobody's peer list.
+   * - The *content* is not established, and cannot be. Messages are not signed
+   *   and a user id is a public label, so the peer that answers first can
+   *   attribute anything to anyone, date it as it likes and invent messages
+   *   outright. A receiver has nothing to check against, and the identity check
+   *   that exists (see {@link verifyIdentityChallenge}) proves only that a peer
+   *   holds *a* key.
    *   Picking whom to believe does not help either: a peer that has been
    *   verified is one that signed its own advertised id, and requiring several
    *   peers to agree would leave a room of two with no history at all. Closing
@@ -995,40 +1000,50 @@ export class ChatRoom extends EventTarget {
     // later peer's: the log is still empty.
     if (!parsed.messageLog.length) return
 
-    this.setMessageLog(parsed.messageLog)
+    if (!findPeer(this.peers, peerId)) {
+      // Neither held for a peer known to have gone, nor beyond one per peer.
+      if (!this.departedPeerIds.has(peerId)) {
+        this.heldTranscripts.set(peerId, parsed.messageLog)
+      }
 
-    this.pendingBackfill = {
-      peerId,
-      entryIds: new Set(parsed.messageLog.map(({ id }) => id)),
+      return
     }
-    this.attributeOwnBackfillOf(peerId)
+
+    this.applyBackfill(peerId, parsed.messageLog)
+  }
+
+  /** Applies the transcript a newly listed peer handed over while unlisted. */
+  private applyHeldTranscript = (peerId: string) => {
+    const held = this.heldTranscripts.get(peerId)
+
+    if (!held) return
+
+    this.heldTranscripts.delete(peerId)
+
+    // Another peer's history, or a message, may have landed meanwhile.
+    if (this.messageLog.length) return
+
+    this.applyBackfill(peerId, held)
   }
 
   /**
-   * Attributes the entries of the accepted backfill that name its sender as
-   * author to that sender, as if it had sent them live: they take on its
-   * verification state, and the verdict if its check is still running. Runs
-   * when the backfill lands and again when its sender is listed, whichever
-   * comes second does the work.
+   * Writes a listed peer's backfill into the empty log. The entries naming
+   * that peer as author are attributed to it, as if it had sent them live:
+   * see {@link attributeOwnBackfill}.
    */
-  private attributeOwnBackfillOf = (peerId: string) => {
-    if (this.pendingBackfill?.peerId !== peerId) return
-
+  private applyBackfill = (
+    peerId: string,
+    entries: ParsedTranscript['messageLog']
+  ) => {
     const sender = findPeer(this.peers, peerId)
 
     if (!sender) return
 
-    const { entryIds } = this.pendingBackfill
-
-    this.pendingBackfill = null
-
-    const { messageLog, attributed } = attributeOwnBackfill(this.messageLog, {
-      entryIds,
+    const { messageLog, attributed } = attributeOwnBackfill(entries, {
+      entryIds: new Set(entries.map(({ id }) => id)),
       authorId: sender.userId,
       verificationState: sender.verificationState,
     })
-
-    if (!attributed.length) return
 
     if (sender.verificationState === PeerVerificationState.VERIFYING) {
       for (const entry of attributed) this.awaitVerdict(peerId, entry)
@@ -1146,7 +1161,7 @@ export class ChatRoom extends EventTarget {
 
     this.setPeers(peers)
     this.releaseHeldMessages(peerId)
-    this.attributeOwnBackfillOf(peerId)
+    this.applyHeldTranscript(peerId)
 
     if (isNewClaim) {
       if (isUserIdBoundToKey) {
@@ -1654,8 +1669,8 @@ export class ChatRoom extends EventTarget {
     this.peersBeingHandedOver.delete(peerId)
 
     // A sender that leaves before announcing itself never said who it was, so
-    // nothing it handed over can be attributed to it.
-    if (this.pendingBackfill?.peerId === peerId) this.pendingBackfill = null
+    // what it handed over is never shown.
+    this.heldTranscripts.delete(peerId)
     this.settleMessagesAwaitingVerdict(peerId, PeerVerificationState.UNVERIFIED)
 
     const peer = findPeer(this.peers, peerId)

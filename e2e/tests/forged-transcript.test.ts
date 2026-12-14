@@ -33,6 +33,8 @@ const infoHash = '0123456789abcdef0123456789abcdef01234567'
 
 const historyFromAStranger = 'History from a stranger is still shown'
 
+const historyFromAnUnlistedPeer = 'History from a peer nobody can see'
+
 /**
  * A well-formed key, so that each forged entry below is turned away for its
  * magnet and not merely for lacking a key, which would let the test pass
@@ -99,6 +101,9 @@ test.describe('A hostile first peer handing over the chat history', () => {
       .poll(() => attacker?.getPeerCount(), { timeout: connectionTimeout })
       .toBe(1)
 
+    // A transcript is only applied from a peer the victim lists.
+    await attacker.announceSelf()
+
     const now = Date.now()
 
     await attacker.serveTranscript([
@@ -134,5 +139,40 @@ test.describe('A hostile first peer handing over the chat history', () => {
         )
         .toEqual([])
     }
+  })
+
+  test('cannot write the history while staying out of the peer list', async ({
+    browser,
+  }) => {
+    context = await browser.newContext()
+
+    const victim = await context.newPage()
+
+    await victim.goto('/')
+    await victim.getByRole('button', { name: /join public room/i }).click()
+    await victim.waitForURL(/\/public\/.+/)
+
+    const roomId = new URL(victim.url()).pathname.split('/').pop() ?? ''
+
+    attacker = await joinAsHostilePeer(browser, roomId)
+
+    await expect
+      .poll(() => attacker?.getPeerCount(), { timeout: connectionTimeout })
+      .toBe(1)
+
+    // It never announces itself, so the victim does not list it.
+    await attacker.serveTranscript([
+      {
+        id: 'unlisted-history',
+        authorId: 'someone-else',
+        timeSent: Date.now() - 60_000,
+        text: historyFromAnUnlistedPeer,
+      },
+    ])
+
+    await victim.waitForTimeout(settleMs)
+
+    await expect(victim.getByText(historyFromAnUnlistedPeer)).toHaveCount(0)
+    await expect(victim.getByText(/searching for peers/i)).toBeVisible()
   })
 })
