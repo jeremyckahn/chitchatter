@@ -29,6 +29,7 @@ import {
   joinAll,
   failFileOfferSend,
   waitFor,
+  signAs,
 } from 'core/chat/ChatRoom.testHarness'
 
 setUpTestIdentities()
@@ -1291,13 +1292,18 @@ describe('ChatRoom', () => {
         )
 
         await sendMedia(
-          {
-            id: `forged-${magnetURI}`,
-            authorId: userIds[2],
-            magnetURI,
-            fileKey: peerFileKey,
-            timeSent: 1_000,
-          },
+          // Signed as Mallory's own: what is forged is the magnet it names.
+          await signAs(
+            2,
+            {
+              id: `forged-${magnetURI}`,
+              authorId: userIds[2],
+              magnetURI,
+              fileKey: peerFileKey,
+              timeSent: 1_000,
+            },
+            { roomId, namespace }
+          ),
           target ? { target } : undefined
         )
         await settle()

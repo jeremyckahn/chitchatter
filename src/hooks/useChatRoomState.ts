@@ -22,6 +22,10 @@ export type ChatRoomConnectionTypeSource = Pick<
   ChatRoom,
   'on' | 'getConnectionTypes'
 >
+export type ChatRoomRejectedHistorySource = Pick<
+  ChatRoom,
+  'on' | 'getRejectedHistoryCount'
+>
 
 const noPeers: readonly Peer[] = []
 const noMessages: MessageLog = []
@@ -39,6 +43,8 @@ const readIsMessageSending = (chatRoom: ChatRoomSendingSource) =>
   chatRoom.getIsMessageSending()
 const readConnectionTypes = (chatRoom: ChatRoomConnectionTypeSource) =>
   chatRoom.getConnectionTypes()
+const readRejectedHistoryCount = (chatRoom: ChatRoomRejectedHistorySource) =>
+  chatRoom.getRejectedHistoryCount()
 
 const peerEvents = [ChatRoomEvent.PEER_LIST_CHANGE] as const
 const messageEvents = [ChatRoomEvent.MESSAGE_LOG_CHANGE] as const
@@ -46,6 +52,7 @@ const offerEvents = [ChatRoomEvent.FILE_OFFER_CHANGE] as const
 const selfOfferEvents = [ChatRoomEvent.SELF_FILE_OFFER_CHANGE] as const
 const sendingEvents = [ChatRoomEvent.SENDING_STATE_CHANGE] as const
 const connectionTypeEvents = [ChatRoomEvent.CONNECTION_TYPES_CHANGE] as const
+const rejectedHistoryEvents = [ChatRoomEvent.REJECTED_HISTORY_CHANGE] as const
 
 export const useChatRoomPeers = (chatRoom: ChatRoomPeerSource | null) =>
   useChatRoomSnapshot(chatRoom, peerEvents, readPeers, noPeers)
@@ -81,4 +88,18 @@ export const useChatRoomConnectionTypes = (
     connectionTypeEvents,
     readConnectionTypes,
     noConnectionTypes
+  )
+
+/**
+ * How many entries of the history peers handed over were turned away, as
+ * malformed or not signed by the author they name.
+ */
+export const useChatRoomRejectedHistoryCount = (
+  chatRoom: ChatRoomRejectedHistorySource | null
+) =>
+  useChatRoomSnapshot(
+    chatRoom,
+    rejectedHistoryEvents,
+    readRejectedHistoryCount,
+    0
   )

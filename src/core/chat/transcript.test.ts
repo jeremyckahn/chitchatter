@@ -2,16 +2,16 @@ import { describe, expect, it } from 'vitest'
 
 import {
   applyTranscriptLimit,
-  attributeOwnBackfill,
   getInlineMediaUris,
   settleAuthorVerification,
-  withoutAuthorVerification,
+  toWireEntry,
 } from 'core/chat/transcript'
 import {
   InlineMedia,
   Message,
   MessageLog,
   PeerVerificationState,
+  ReceivedInlineMedia,
   ReceivedMessage,
 } from 'core/models/chat'
 
@@ -20,6 +20,7 @@ const message = (id: string): Message => ({
   text: id,
   timeSent: 0,
   authorId: 'author',
+  signature: 'c2lnbmF0dXJl',
 })
 
 const media = (id: string, magnetURI: string): InlineMedia => ({
@@ -28,6 +29,7 @@ const media = (id: string, magnetURI: string): InlineMedia => ({
   fileKey: 'A'.repeat(43),
   timeSent: 0,
   authorId: 'author',
+  signature: 'c2lnbmF0dXJl',
 })
 
 describe('applyTranscriptLimit', () => {
@@ -157,81 +159,44 @@ describe('settleAuthorVerification', () => {
   })
 })
 
-describe('withoutAuthorVerification', () => {
-  it('strips the verdict and keeps everything else', () => {
+describe('toWireEntry', () => {
+  it('strips the verdict and the receipt time, keeping the signed fields', () => {
     const entry: ReceivedMessage = {
       ...message('a'),
       timeReceived: 1,
       authorVerificationState: PeerVerificationState.VERIFIED,
     }
 
-    expect(withoutAuthorVerification(entry)).toEqual({
-      ...message('a'),
-      timeReceived: 1,
-    })
+    expect(toWireEntry(entry)).toEqual(message('a'))
   })
 
-  it('strips the relayed mark and keeps everything else', () => {
+  it('strips the relayed mark', () => {
     const entry: ReceivedMessage = {
       ...message('a'),
       timeReceived: 1,
       isRelayed: true,
     }
 
-    expect(withoutAuthorVerification(entry)).toEqual({
+    expect(toWireEntry(entry)).toEqual(message('a'))
+  })
+
+  it('keeps the magnet and key of inline media, and nothing else', () => {
+    const entry: ReceivedInlineMedia = {
+      ...media('m', 'magnet:?xt=urn:btih:abc'),
+      timeReceived: 1,
+      isRelayed: true,
+    }
+
+    expect(toWireEntry(entry)).toEqual(media('m', 'magnet:?xt=urn:btih:abc'))
+  })
+
+  it('carries no field it was not built from', () => {
+    const entry = {
       ...message('a'),
       timeReceived: 1,
-    })
-  })
-})
-
-describe('attributeOwnBackfill', () => {
-  const relayed = (id: string, authorId = 'sender'): ReceivedMessage => ({
-    ...message(id),
-    authorId,
-    timeReceived: 1,
-    isRelayed: true,
-  })
-
-  it('attributes the sender’s own relayed entries to it and leaves the rest alone', () => {
-    const log: MessageLog = [
-      relayed('own'),
-      relayed('others', 'someone-else'),
-      relayed('outside'),
-    ]
-
-    const { messageLog, attributed } = attributeOwnBackfill(log, {
-      entryIds: new Set(['own', 'others']),
-      authorId: 'sender',
-      verificationState: PeerVerificationState.VERIFYING,
-    })
-
-    const own = {
-      ...message('own'),
-      authorId: 'sender',
-      timeReceived: 1,
-      authorVerificationState: PeerVerificationState.VERIFYING,
+      smuggled: 'extra',
     }
 
-    expect(messageLog).toEqual([own, log[1], log[2]])
-    expect(attributed).toEqual([own])
-  })
-
-  it('does not touch an entry that is not relayed, even with a matching id', () => {
-    const live: ReceivedMessage = {
-      ...message('own'),
-      authorId: 'sender',
-      timeReceived: 1,
-      authorVerificationState: PeerVerificationState.UNVERIFIED,
-    }
-
-    const { messageLog, attributed } = attributeOwnBackfill([live], {
-      entryIds: new Set(['own']),
-      authorId: 'sender',
-      verificationState: PeerVerificationState.VERIFIED,
-    })
-
-    expect(messageLog).toEqual([live])
-    expect(attributed).toEqual([])
+    expect(toWireEntry(entry)).not.toHaveProperty('smuggled')
   })
 })

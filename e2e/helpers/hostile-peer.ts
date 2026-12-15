@@ -73,7 +73,12 @@ export interface HostilePeerSession {
   claim: (file: FileReference, isAllInlineMedia?: boolean) => Promise<void>
   /**
    * Answers as the room's history, to the peers here now and to any that join:
-   * the transcript a newcomer to a public room is backfilled with.
+   * the transcript a newcomer to a public room is backfilled with. A peer
+   * applies it only once it lists this one, so it waits on
+   * {@link HostilePeerSession.announceSelf} or another announcement.
+   *
+   * The entries naming this peer's own key's user id as author are signed
+   * with that key, as genuine history by it would be; the rest go as written.
    */
   serveTranscript: (entries: ForgedTranscriptEntry[]) => Promise<void>
   /** Withdraws this peer's file offer. */
@@ -87,7 +92,10 @@ export interface HostilePeerSession {
   impersonate: (userId: string) => Promise<OwnIdentity>
   /** Re-announces an overheard identity verbatim, as its own. */
   replayIdentity: (userId: string) => Promise<void>
-  /** Sends a live message naming `authorId` as its author. */
+  /**
+   * Sends a live message naming `authorId` as its author, signed with this
+   * peer's own key as written by the user id that key derives.
+   */
   sendMessage: (text: string, authorId: string) => Promise<void>
   /**
    * Plays a tone into every peer's browser, and every newcomer's, with

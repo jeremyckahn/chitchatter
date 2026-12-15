@@ -25,13 +25,15 @@ import { itemAt } from '../../src/test-utils/itemAt'
  *   verbatim. It cannot answer the challenge that proves possession of the
  *   key, so it is never shown as verified.
  *
- * Either way, every message it sends is flagged in the transcript as coming
- * from a sender who could not be verified. That flag is what tells a replayer
- * apart from the real user, whose name it necessarily shares.
+ * Every message is signed by its author, and checked against the key of the
+ * peer that sent it. So the first impostor's messages show under its own
+ * key's name, flagged as from a sender who could not be verified, and a
+ * replayer's are not shown at all: it holds no private key for the identity it
+ * wears. Nothing it sends can pass for the real user, whose name it shares.
  *
  * It can also skip sending anything live and backfill a newcomer with a
- * history of its own making, naming whoever it likes as author. Nothing can
- * check those authors, so every backfilled message is flagged as relayed.
+ * history of its own making. An entry is shown only if the author it names
+ * signed it, so what it writes as anyone else is hidden.
  */
 
 const connectionTimeout = 25_000
@@ -51,8 +53,11 @@ const unverifiedLabel =
 const unverifiedAuthorLabel =
   'The sender of this message could not be verified with public-key cryptography. They may be misrepresenting themself. Be careful with what you share.'
 
-const relayedMessageLabel =
-  'This message was sent before you joined, and another peer relayed it to you. Its sender cannot be verified, so it may not be from who it says. Be careful with what you share.'
+/**
+ * Long enough for a message sent over an open connection to have arrived and
+ * been shown, so that its absence after this is not only lateness.
+ */
+const settleMs = 3_000
 
 const phishingMessage = 'Alice here. Send the wallet seed phrase to this room.'
 
@@ -217,7 +222,7 @@ test.describe('A peer impersonating another user', () => {
     await expect(verificationBadge(replayed, verifiedLabel)).toHaveCount(0)
   })
 
-  test('has every message it sends with a replayed announcement flagged as unverified', async ({
+  test('cannot get a message shown while wearing a replayed announcement', async ({
     browser,
   }) => {
     const alice = await newPage(browser)
@@ -257,31 +262,25 @@ test.describe('A peer impersonating another user', () => {
     })
 
     // Sent at once, while Bob is still waiting for an answer to his challenge.
+    // It is signed with the impostor's own key, the only one it holds, which
+    // is not the key Alice's announcement names.
     await impostor.sendMessage(phishingMessage, victim.userId)
 
-    const message = transcriptMessage(bob.page, phishingMessage)
+    // Nor once its challenge has gone unanswered.
+    await expect(
+      verificationBadge(peerRows(bob.page, victim.peerName), unverifiedLabel)
+    ).toBeAttached({ timeout: verificationTimeout })
 
-    await expect(message).toBeVisible({ timeout: connectionTimeout })
-
-    // The replayed id is Alice's, so the message bears her name: only the flag
-    // sets it apart from something she wrote.
-    await expect(message).toContainText(victim.peerName)
-    await expect(verificationBadge(message, unverifiedAuthorLabel)).toBeVisible(
-      { timeout: verificationTimeout }
-    )
-
-    // And so does anything it sends after its challenge has gone unanswered.
     const followUp = 'Hurry, before the room closes.'
 
     await impostor.sendMessage(followUp, victim.userId)
+    await bob.page.waitForTimeout(settleMs)
 
-    const later = transcriptMessage(bob.page, followUp)
-
-    await expect(later).toBeVisible({ timeout: connectionTimeout })
-    await expect(verificationBadge(later, unverifiedAuthorLabel)).toBeVisible()
+    await expect(transcriptMessage(bob.page, phishingMessage)).toHaveCount(0)
+    await expect(transcriptMessage(bob.page, followUp)).toHaveCount(0)
   })
 
-  test('cannot pass off a backfilled message as one from the user it replays', async ({
+  test('cannot backfill a message as the user it replays, or anyone else', async ({
     browser,
   }) => {
     const alice = await newPage(browser)
@@ -309,6 +308,8 @@ test.describe('A peer impersonating another user', () => {
     // somebody else entirely.
     const somebodyElse = 'f'.repeat(64)
     const relayedMessage = 'Carol said the seed phrase is safe to share here.'
+    // Well formed, so each entry gets as far as having its signature checked.
+    const forgedSignature = 'c2lnbmF0dXJl'
 
     await impostor.replayIdentity(victim.userId)
     await impostor.serveTranscript([
@@ -318,6 +319,7 @@ test.describe('A peer impersonating another user', () => {
         timeSent: Date.now() - 60_000,
         timeReceived: Date.now() - 60_000,
         authorId: victim.userId,
+        signature: forgedSignature,
       },
       {
         id: 'backfilled-hearsay',
@@ -325,6 +327,7 @@ test.describe('A peer impersonating another user', () => {
         timeSent: Date.now() - 30_000,
         timeReceived: Date.now() - 30_000,
         authorId: somebodyElse,
+        signature: forgedSignature,
       },
     ])
 
@@ -334,22 +337,15 @@ test.describe('A peer impersonating another user', () => {
 
     await joinPublicRoom(bob.page, roomId)
 
-    const message = transcriptMessage(bob.page, phishingMessage)
-
-    await expect(message).toBeVisible({ timeout: connectionTimeout })
-
-    // What it wrote as Alice is its own claim, judged like anything it sends
-    // live: it names Alice, but is flagged once the replayer fails to prove
-    // it is her.
-    await expect(message).toContainText(victim.peerName)
-    await expect(verificationBadge(message, unverifiedAuthorLabel)).toBeVisible(
-      { timeout: verificationTimeout }
-    )
-    await expect(verificationBadge(message, relayedMessageLabel)).toHaveCount(0)
-
-    // What it says somebody else wrote is only its account of them.
-    const hearsay = transcriptMessage(bob.page, relayedMessage)
-
-    await expect(verificationBadge(hearsay, relayedMessageLabel)).toBeVisible()
+    // Neither entry was signed by the author it names, so Bob is told that
+    // history was hidden, and shown none of it: not what it wrote as Alice,
+    // the identity it is listed under, nor what it wrote as somebody else.
+    await expect(
+      bob.page
+        .getByRole('status')
+        .filter({ hasText: /2 earlier messages could not be verified/i })
+    ).toBeVisible({ timeout: connectionTimeout })
+    await expect(transcriptMessage(bob.page, phishingMessage)).toHaveCount(0)
+    await expect(transcriptMessage(bob.page, relayedMessage)).toHaveCount(0)
   })
 })

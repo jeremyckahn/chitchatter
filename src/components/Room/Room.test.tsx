@@ -237,9 +237,10 @@ describe('Room', () => {
     })
     // Listing it is what has the room greet it with the history.
     await waitFor(() =>
-      expect(mockMessagedSender).toHaveBeenCalledWith([], {
-        target: 'peer-1',
-      })
+      expect(mockMessagedSender).toHaveBeenCalledWith(
+        { authorKeys: [], entries: [] },
+        { target: 'peer-1' }
+      )
     )
 
     const sendButton = screen.getByLabelText('Send')
@@ -248,14 +249,18 @@ describe('Room', () => {
     await userEvent.type(textInput, 'hello')
     await userEvent.click(sendButton)
 
-    expect(mockMessagedSender).toHaveBeenCalledWith(
-      {
-        authorId: mockUserId,
-        text: 'hello',
-        timeSent: mockNowTime,
-        id: 'abc123',
-      },
-      { target: 'peer-1' }
+    // Signed before it is sent, so it goes out once the signature is made.
+    await waitFor(() =>
+      expect(mockMessagedSender).toHaveBeenCalledWith(
+        {
+          authorId: mockUserId,
+          text: 'hello',
+          timeSent: mockNowTime,
+          id: 'abc123',
+          signature: expect.any(String),
+        },
+        { target: 'peer-1' }
+      )
     )
   })
 })

@@ -90,6 +90,7 @@ const RoomCore = ({
     handleMessageChange,
     isMessageSending,
     messageLog,
+    rejectedHistoryCount,
     peerRoom,
     roomContextValue,
     sendMessage,
@@ -201,6 +202,7 @@ const RoomCore = ({
                 >
                   <ChatTranscript
                     messageLog={messageLog}
+                    rejectedHistoryCount={rejectedHistoryCount}
                     userId={userId}
                     sx={{ ...(isDirectMessageRoom && { pt: 1 }) }}
                   />

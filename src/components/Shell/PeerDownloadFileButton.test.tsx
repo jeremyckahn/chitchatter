@@ -21,6 +21,7 @@ import { createPlatformAdapters } from 'core/adapters/noop'
 import { PlatformAdapters } from 'core/adapters/types'
 import { ChatRoom } from 'core/chat/ChatRoom'
 import { deriveUserIdFromKey } from 'core/chat/identity'
+import { signMessage } from 'core/chat/messageSignature'
 import { encryption } from 'core/crypto/Encryption'
 import { PeerVerificationState, UnsentInlineMedia } from 'core/models/chat'
 import { PeerAction } from 'core/models/network'
@@ -436,13 +437,21 @@ describe('PeerDownloadFileButton', () => {
         malloryIdentity.keyPair.publicKey
       ),
     })
-    await sendInlineMedia({
-      id: 'forged-inline-media',
-      authorId: malloryIdentity.userId,
-      magnetURI: aliceMagnetUri,
-      fileKey: fileKey ?? 'k'.repeat(43),
-      timeSent: Date.now(),
-    })
+    // Signed, as Mallory's own: what is forged is the magnet it names.
+    await sendInlineMedia(
+      await signMessage({
+        encryptionService: encryption,
+        privateKey: malloryIdentity.keyPair.privateKey,
+        scope: { roomId: 'room-123', namespace: ActionNamespace.GROUP },
+        message: {
+          id: 'forged-inline-media',
+          authorId: malloryIdentity.userId,
+          magnetURI: aliceMagnetUri,
+          fileKey: fileKey ?? 'k'.repeat(43),
+          timeSent: Date.now(),
+        },
+      })
+    )
 
     await waitFor(() => expect(bob.getMessageLog()).toHaveLength(1))
 

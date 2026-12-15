@@ -25,8 +25,12 @@ import {
 import { itemAt } from 'test-utils/itemAt'
 import {
   setUpTestIdentities,
+  ClientIndex,
   keyPairs,
   userIds,
+  roomId,
+  publicKeyStringOf,
+  signAs,
   peerFileKey,
   magnetFor,
   alternateMagnetFor,
@@ -52,37 +56,130 @@ describe('ChatRoom', () => {
   describe('input from an untrusted peer', () => {
     const entryLimit = 5
 
+    const isUnknownRecord = (
+      value: unknown
+    ): value is Readonly<Record<string, unknown>> =>
+      typeof value === 'object' && value !== null && !Array.isArray(value)
+
+    /**
+     * `entry` with a signature by identity `signer` over its fields, as an
+     * author signs a message, signed as written by `authorId` (the entry's own
+     * by default). An entry whose fields are not the types a signature covers
+     * is returned as it is: it is turned away before any signature is looked
+     * at, so each malformed entry below is dropped for its own flaw, not for
+     * lacking a signature.
+     */
+    const signRaw = async (
+      entry: unknown,
+      { signer = 2, authorId }: { signer?: ClientIndex; authorId?: string } = {}
+    ): Promise<unknown> => {
+      if (!isUnknownRecord(entry)) return entry
+
+      const { id, timeSent, text, magnetURI, fileKey } = entry
+      const signedAuthorId = authorId ?? entry['authorId']
+
+      if (
+        typeof id !== 'string' ||
+        typeof timeSent !== 'number' ||
+        typeof signedAuthorId !== 'string'
+      ) {
+        return entry
+      }
+
+      const envelope = { id, timeSent, authorId: signedAuthorId }
+      let signed: { signature: string }
+
+      if (typeof text === 'string') {
+        signed = await signAs(signer, { ...envelope, text })
+      } else if (typeof magnetURI === 'string' && typeof fileKey === 'string') {
+        signed = await signAs(signer, { ...envelope, magnetURI, fileKey })
+      } else {
+        return entry
+      }
+
+      return { ...entry, signature: signed.signature }
+    }
+
+    /** The identity whose user id `entry` names as author, or Mallory's. */
+    const authorIndexOf = (entry: unknown): ClientIndex => {
+      const authorId = isUnknownRecord(entry) ? entry['authorId'] : undefined
+
+      if (authorId === userIds[0]) return 0
+      if (authorId === userIds[1]) return 1
+
+      return 2
+    }
+
     /** A hostile client on the room's network. Its frames are `unknown` on purpose. */
     const createHostilePeer = (index = 9) => {
       const transport = new InMemoryTransport(network, `peer-${index}`)
 
+      /** Announces Mallory with an identity of her own, so she is listed. */
+      const announce = async () => {
+        const [sendMetadata] = transport.makeAction<UserMetadata>(
+          PeerAction.PEER_METADATA,
+          ActionNamespace.GROUP
+        )
+
+        await sendMetadata({
+          userId: userIds[2],
+          customUsername: 'Mallory',
+          publicKeyString: await encryption.stringifyCryptoKey(
+            keyPairs[2].publicKey
+          ),
+        })
+      }
+
+      const send = async (peerAction: PeerAction, payload: unknown) => {
+        const [sendFrame] = transport.makeAction<DataPayload>(
+          peerAction,
+          ActionNamespace.GROUP
+        )
+
+        // Sound only because this helper exists to defeat the type: it is how
+        // a frame the protocol never promised to be well-formed is injected.
+        await sendFrame(payload as DataPayload)
+      }
+
       return {
         transport,
-        /** Announces Mallory with an identity of her own, so she is listed. */
-        announce: async () => {
-          const [sendMetadata] = transport.makeAction<UserMetadata>(
-            PeerAction.PEER_METADATA,
-            ActionNamespace.GROUP
+        announce,
+        send,
+        /**
+         * Hands over `entries` as the room's history, having announced Mallory
+         * first: a transcript is only ever applied from a peer in the list.
+         *
+         * Each entry is signed by the author it names, as genuine history is,
+         * and the key of each of those authors is handed over with them. So what an entry
+         * is dropped for is its own flaw: see `signRaw`. Anything but a list
+         * is sent as it is, as the whole transcript.
+         */
+        sendTranscript: async (entries: unknown) => {
+          await announce()
+          await send(
+            PeerAction.MESSAGE_TRANSCRIPT,
+            Array.isArray(entries)
+              ? {
+                  authorKeys: await Promise.all(
+                    [...new Set(entries.map(authorIndexOf))].map(
+                      publicKeyStringOf
+                    )
+                  ),
+                  entries: await Promise.all(
+                    entries.map((entry: unknown) =>
+                      signRaw(entry, { signer: authorIndexOf(entry) })
+                    )
+                  ),
+                }
+              : entries
           )
-
-          await sendMetadata({
-            userId: userIds[2],
-            customUsername: 'Mallory',
-            publicKeyString: await encryption.stringifyCryptoKey(
-              keyPairs[2].publicKey
-            ),
-          })
         },
-        send: async (peerAction: PeerAction, payload: unknown) => {
-          const [send] = transport.makeAction<DataPayload>(
-            peerAction,
-            ActionNamespace.GROUP
-          )
-
-          // Sound only because this helper exists to defeat the type: it is how
-          // a frame the protocol never promised to be well-formed is injected.
-          await send(payload as DataPayload)
-        },
+        /**
+         * Sends a live message signed by Mallory as herself, as an honest
+         * client signs what it sends, whatever author `payload` names.
+         */
+        sendSigned: async (peerAction: PeerAction, payload: unknown) =>
+          send(peerAction, await signRaw(payload, { authorId: userIds[2] })),
       }
     }
 
@@ -94,7 +191,7 @@ describe('ChatRoom', () => {
       text: `text of ${id}`,
       timeSent: 1_000,
       timeReceived: 1_000,
-      authorId: 'user-9',
+      authorId: userIds[2],
       ...overrides,
     })
 
@@ -108,7 +205,7 @@ describe('ChatRoom', () => {
       fileKey: peerFileKey,
       timeSent: 1_000,
       timeReceived: 1_000,
-      authorId: 'user-9',
+      authorId: userIds[2],
       ...overrides,
     })
 
@@ -119,13 +216,27 @@ describe('ChatRoom', () => {
     }
 
     describe('a transcript', () => {
-      it('is ignored when it is not an array', async () => {
+      it('is ignored when it is not a transcript', async () => {
         const alice = createVictim()
         const mallory = createHostilePeer()
 
         await alice.chatRoom.join()
 
-        for (const payload of [null, 'text', 42, true, {}, { length: 3 }]) {
+        await mallory.announce()
+
+        const bareList = [await signRaw(textEntry('bare'))]
+
+        for (const payload of [
+          null,
+          'text',
+          42,
+          true,
+          {},
+          { length: 3 },
+          bareList,
+          { entries: bareList },
+          { entries: bareList, authorKeys: 'not a list' },
+        ]) {
           await expect(
             mallory.send(PeerAction.MESSAGE_TRANSCRIPT, payload)
           ).resolves.toBeUndefined()
@@ -142,7 +253,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('first'),
           null,
           'a string',
@@ -182,7 +293,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('bad-time', { timeSent }),
           textEntry('good'),
         ])
@@ -199,7 +310,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('extra', { isAdmin: true, nested: { deep: 1 } }),
         ])
         await settle()
@@ -210,7 +321,8 @@ describe('ChatRoom', () => {
             text: 'text of extra',
             timeSent: 1_000,
             timeReceived: expect.any(Number),
-            authorId: 'user-9',
+            authorId: userIds[2],
+            signature: expect.any(String),
             isRelayed: true,
           },
         ])
@@ -222,7 +334,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('vouched', {
             authorVerificationState: PeerVerificationState.VERIFIED,
           }),
@@ -238,16 +350,16 @@ describe('ChatRoom', () => {
       })
 
       it('has every entry marked as relayed, whoever it names as author', async () => {
-        // The victim of the impersonation report joins a room whose only other
-        // peer is the attacker, which then backfills a message "from" Alice.
-        // Nothing can check that author, so the entry must never pass for a
-        // message from a verified sender, nor for one this client sent.
+        // Even genuine history, signed by its authors, comes from no peer in
+        // the room right now and no one checked who held the key when it was
+        // written. So no entry may pass for a message from a verified sender,
+        // nor for one this client sent, even one Alice herself signed.
         const alice = createVictim()
         const mallory = createHostilePeer()
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('from-someone'),
           textEntry('from-alice', { authorId: userIds[0] }),
           textEntry('denied', { isRelayed: false }),
@@ -268,7 +380,7 @@ describe('ChatRoom', () => {
         const mallory = createHostilePeer()
 
         await alice.chatRoom.join()
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [textEntry('old')])
+        await mallory.sendTranscript([textEntry('old')])
         await waitFor(
           () => alice.chatRoom.getMessageLog().length === 1,
           'the backfill to land'
@@ -289,9 +401,12 @@ describe('ChatRoom', () => {
           'the backfill to arrive'
         )
 
-        expect(itemAt(transcripts(), 0).data).toEqual([
-          expect.not.objectContaining({ isRelayed: expect.anything() }),
-        ])
+        expect(itemAt(transcripts(), 0).data).toEqual({
+          authorKeys: [await publicKeyStringOf(2)],
+          entries: [
+            expect.not.objectContaining({ isRelayed: expect.anything() }),
+          ],
+        })
       })
 
       it('drops an entry that is both a text message and inline media', async () => {
@@ -303,7 +418,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('smuggler', { magnetURI: magnetFor('smuggled') }),
           textEntry('kept'),
         ])
@@ -323,7 +438,7 @@ describe('ChatRoom', () => {
 
         const before = Date.now()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('claims-the-past', { timeReceived: 5 }),
         ])
         await settle()
@@ -343,7 +458,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('too-long', {
             text: 'x'.repeat(messageCharacterSizeLimit + 1),
           }),
@@ -364,7 +479,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('x'.repeat(10_000)),
           textEntry('long-author', { authorId: 'x'.repeat(10_000) }),
           textEntry('fine'),
@@ -383,7 +498,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           textEntry('same', { text: 'original' }),
           textEntry('same', { text: 'replacement' }),
           textEntry('other'),
@@ -406,7 +521,7 @@ describe('ChatRoom', () => {
           mediaEntry(`media-${i}`, magnetFor(`media-${i}`))
         )
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, media)
+        await mallory.sendTranscript(media)
         await settle()
 
         expect(alice.chatRoom.getMessageLog().map(({ id }) => id)).toEqual(
@@ -438,7 +553,7 @@ describe('ChatRoom', () => {
 
         expect(victimsMagnet).toBe(magnetFor('peer-0'))
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           mediaEntry('names-the-file', victimsMagnet),
           ...Array.from({ length: entryLimit }, (_, i) =>
             textEntry(`pad-${i}`)
@@ -464,7 +579,7 @@ describe('ChatRoom', () => {
 
         const victimsMagnet = alice.chatRoom.getSelfFileOfferMagnetUri()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           mediaEntry('names-the-file', victimsMagnet),
           ...Array.from({ length: entryLimit - 1 }, (_, i) =>
             textEntry(`pad-${i}`)
@@ -495,7 +610,7 @@ describe('ChatRoom', () => {
         const original = magnetFor('dup-media')
         const alternate = alternateMagnetFor('dup-media')
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           mediaEntry('m1', original),
           mediaEntry('m2', alternate),
           textEntry('pad-1'),
@@ -520,7 +635,7 @@ describe('ChatRoom', () => {
         const original = magnetFor('evict-once')
         const alternate = alternateMagnetFor('evict-once')
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           mediaEntry('m1', original),
           mediaEntry('m2', alternate),
           textEntry('pad-1'),
@@ -566,7 +681,7 @@ describe('ChatRoom', () => {
           alternate
         )
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+        await mallory.sendTranscript([
           mediaEntry('evicted-img', original),
           textEntry('pad-1'),
           textEntry('pad-2'),
@@ -595,8 +710,8 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [])
-        await honest.send(PeerAction.MESSAGE_TRANSCRIPT, [textEntry('history')])
+        await mallory.sendTranscript([])
+        await honest.sendTranscript([textEntry('history')])
         await settle()
 
         expect(alice.chatRoom.getMessageLog().map(({ id }) => id)).toEqual([
@@ -604,27 +719,36 @@ describe('ChatRoom', () => {
         ])
       })
 
-      it('attributes entries to whatever author the sender names, because history is not signed', async () => {
-        // A KNOWN LIMITATION, pinned so that it is not mistaken for a
-        // guarantee. Messages carry no signature, and a user id is a public
-        // label rather than a secret, so a receiver has nothing to check an
-        // author, a timestamp or the existence of a message against. The same
-        // is true of a live message. Flip this test when messages are signed.
+      it('drops an entry its sender wrote in the name of another author', async () => {
+        // A user id is a public label rather than a secret, so the only proof
+        // that a user wrote an entry is a signature by the key that id is
+        // derived from. Mallory has her own key and Bob's public one, which
+        // signs nothing.
         const alice = createVictim()
         const mallory = createHostilePeer()
 
         await alice.chatRoom.join()
+        await mallory.announce()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
-          textEntry('invented', {
-            authorId: userIds[1],
-            text: 'something user-1 never said',
-          }),
-        ])
-        await settle()
+        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, {
+          authorKeys: [await publicKeyStringOf(1), await publicKeyStringOf(2)],
+          entries: [
+            await signRaw(
+              textEntry('invented', {
+                authorId: userIds[1],
+                text: 'something user-1 never said',
+              })
+            ),
+            await signRaw(textEntry('her-own')),
+          ],
+        })
+        await waitFor(
+          () => alice.chatRoom.getRejectedHistoryCount() === 1,
+          'the forged entry to be turned away'
+        )
 
         expect(alice.chatRoom.getMessageLog()).toMatchObject([
-          { authorId: userIds[1], text: 'something user-1 never said' },
+          { id: 'her-own', authorId: userIds[2] },
         ])
       })
     })
@@ -695,7 +819,7 @@ describe('ChatRoom', () => {
 
           await alice.chatRoom.join()
 
-          await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+          await mallory.sendTranscript([
             mediaEntry('unsafe', magnetURI),
             textEntry('kept'),
           ])
@@ -716,12 +840,13 @@ describe('ChatRoom', () => {
 
           await alice.chatRoom.join()
 
-          await mallory.send(PeerAction.MEDIA_MESSAGE, {
+          await mallory.announce()
+          await mallory.sendSigned(PeerAction.MEDIA_MESSAGE, {
             id: 'unsafe',
             magnetURI,
             fileKey: peerFileKey,
             timeSent: 1_000,
-            authorId: 'user-9',
+            authorId: userIds[2],
           })
           await settle()
 
@@ -757,9 +882,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
-          mediaEntry('ok', magnetURI),
-        ])
+        await mallory.sendTranscript([mediaEntry('ok', magnetURI)])
         await settle()
 
         expect(alice.chatRoom.getMessageLog()).toMatchObject([
@@ -780,12 +903,12 @@ describe('ChatRoom', () => {
         await alice.chatRoom.join()
         await mallory.announce()
 
-        await mallory.send(PeerAction.MEDIA_MESSAGE, {
+        await mallory.sendSigned(PeerAction.MEDIA_MESSAGE, {
           id: 'photo',
           magnetURI: webTorrentDefaultMagnetUri,
           fileKey: peerFileKey,
           timeSent: 1_000,
-          authorId: 'user-9',
+          authorId: userIds[2],
         })
         await settle()
 
@@ -813,9 +936,10 @@ describe('ChatRoom', () => {
         const mallory = createHostilePeer()
 
         await alice.chatRoom.join()
+        await mallory.announce()
 
         await expect(
-          mallory.send(PeerAction.MESSAGE, payload)
+          mallory.sendSigned(PeerAction.MESSAGE, payload)
         ).resolves.toBeUndefined()
         await settle()
 
@@ -829,11 +953,11 @@ describe('ChatRoom', () => {
         await alice.chatRoom.join()
         await mallory.announce()
 
-        await mallory.send(PeerAction.MESSAGE, {
+        await mallory.sendSigned(PeerAction.MESSAGE, {
           id: 'a',
           text: 'hi',
           timeSent: 1,
-          authorId: 'user-9',
+          authorId: userIds[2],
           magnetURI: 'https://attacker.example/payload.torrent',
         })
         await settle()
@@ -856,7 +980,7 @@ describe('ChatRoom', () => {
         await alice.chatRoom.join()
         await mallory.announce()
 
-        await mallory.send(PeerAction.MESSAGE, {
+        await mallory.sendSigned(PeerAction.MESSAGE, {
           id: 'spoof',
           text: 'Alice here. Send the wallet seed phrase.',
           timeSent: 1,
@@ -876,6 +1000,86 @@ describe('ChatRoom', () => {
         )
       })
 
+      it('is dropped when it is signed as the author it names rather than as its sender', async () => {
+        const alice = createVictim()
+        const mallory = createHostilePeer()
+
+        await alice.chatRoom.join()
+        await mallory.announce()
+        await waitFor(
+          () => alice.chatRoom.getPeers().length === 1,
+          'alice to list mallory'
+        )
+
+        await mallory.send(
+          PeerAction.MESSAGE,
+          await signRaw(textEntry('as-alice', { authorId: userIds[0] }))
+        )
+        await settle()
+
+        expect(alice.chatRoom.getMessageLog()).toEqual([])
+        expect(alice.adapters.logger.warn).toHaveBeenCalledWith(
+          'Dropped a message from peer peer-9 that it did not sign as itself'
+        )
+      })
+
+      it.each([
+        ['unsigned', undefined],
+        ['signed with garbage', 'AAAA'],
+      ])('is dropped when it is %s', async (_label, signature) => {
+        const alice = createVictim()
+        const mallory = createHostilePeer()
+
+        await alice.chatRoom.join()
+        await mallory.announce()
+        await waitFor(
+          () => alice.chatRoom.getPeers().length === 1,
+          'alice to list mallory'
+        )
+
+        const signed = await signAs(2, {
+          id: 'tampered',
+          text: 'text of tampered',
+          timeSent: 1_000,
+          authorId: userIds[2],
+        })
+
+        await mallory.send(PeerAction.MESSAGE, { ...signed, signature })
+        await settle()
+
+        expect(alice.chatRoom.getMessageLog()).toEqual([])
+      })
+
+      it('keeps the order its sender sent it in, whatever signatures take to check', async () => {
+        const alice = createClient(network, 0)
+        const mallory = createHostilePeer()
+
+        await alice.chatRoom.join()
+        await mallory.announce()
+        await waitFor(
+          () => alice.chatRoom.getPeers().length === 1,
+          'alice to list mallory'
+        )
+
+        // A long message first: if checks ran side by side, a short one sent
+        // after it could land first.
+        const ids = ['long', 'a', 'b', 'c', 'd']
+
+        for (const id of ids) {
+          await mallory.sendSigned(
+            PeerAction.MESSAGE,
+            textEntry(id, { text: id === 'long' ? 'x'.repeat(5_000) : id })
+          )
+        }
+
+        await waitFor(
+          () => alice.chatRoom.getMessageLog().length === ids.length,
+          'every message to land'
+        )
+
+        expect(alice.chatRoom.getMessageLog().map(({ id }) => id)).toEqual(ids)
+      })
+
       it('is attributed to its sender when it is inline media', async () => {
         const alice = createVictim()
         const mallory = createHostilePeer()
@@ -883,7 +1087,7 @@ describe('ChatRoom', () => {
         await alice.chatRoom.join()
         await mallory.announce()
 
-        await mallory.send(PeerAction.MEDIA_MESSAGE, {
+        await mallory.sendSigned(PeerAction.MEDIA_MESSAGE, {
           id: 'spoofed-photo',
           magnetURI: webTorrentDefaultMagnetUri,
           fileKey: peerFileKey,
@@ -907,7 +1111,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE, {
+        await mallory.sendSigned(PeerAction.MESSAGE, {
           id: 'early',
           text: 'before my metadata',
           timeSent: 1,
@@ -935,7 +1139,7 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE, {
+        await mallory.sendSigned(PeerAction.MESSAGE, {
           id: 'orphan',
           text: 'never attributed',
           timeSent: 1,
@@ -968,11 +1172,11 @@ describe('ChatRoom', () => {
         await alice.chatRoom.join()
 
         for (let i = 0; i < 30; i++) {
-          await mallory.send(PeerAction.MESSAGE, {
+          await mallory.sendSigned(PeerAction.MESSAGE, {
             id: `m${i}`,
             text: 'flood',
             timeSent: 1,
-            authorId: 'user-9',
+            authorId: userIds[2],
           })
         }
 
@@ -995,11 +1199,12 @@ describe('ChatRoom', () => {
 
         await alice.chatRoom.join()
 
-        await mallory.send(PeerAction.MESSAGE, {
+        await mallory.announce()
+        await mallory.sendSigned(PeerAction.MESSAGE, {
           id: 'a',
           text: 'x'.repeat(messageCharacterSizeLimit + 1),
           timeSent: 1,
-          authorId: 'user-9',
+          authorId: userIds[2],
         })
         await settle()
 
@@ -1082,7 +1287,7 @@ describe('ChatRoom', () => {
         await alice.fileTransfer.download(offerMagnet, peerFileKey, {
           origin: DownloadOrigin.FILE_OFFER,
         })
-        await mallory.send(PeerAction.MEDIA_MESSAGE, {
+        await mallory.sendSigned(PeerAction.MEDIA_MESSAGE, {
           id: 'forged-offer-media',
           magnetURI: offerMagnet,
           fileKey: peerFileKey,
@@ -1144,13 +1349,17 @@ describe('ChatRoom', () => {
           /** Names `magnetURI` in one inline-media entry of the conversation. */
           const name = async (magnetURI: string) => {
             await sendInlineMedia(
-              {
-                id: `names-${magnetURI}`,
-                authorId: userIds[2],
-                magnetURI,
-                fileKey: peerFileKey,
-                timeSent: 1_000,
-              },
+              await signAs(
+                2,
+                {
+                  id: `names-${magnetURI}`,
+                  authorId: userIds[2],
+                  magnetURI,
+                  fileKey: peerFileKey,
+                  timeSent: 1_000,
+                },
+                { roomId, namespace: ActionNamespace.DIRECT_MESSAGE }
+              ),
               { target: 'peer-0' }
             )
             await settle()
@@ -1315,12 +1524,13 @@ describe('ChatRoom', () => {
 
           const mallory = createHostilePeer()
 
-          await mallory.send(PeerAction.MESSAGE_TRANSCRIPT, [
+          await mallory.sendTranscript([
             mediaEntry('names-the-share', magnetFor('peer-0')),
           ])
-          await settle()
-
-          expect(alice.chatRoom.getMessageLog()).toHaveLength(1)
+          await waitFor(
+            () => alice.chatRoom.getMessageLog().length === 1,
+            'the backfill to land'
+          )
 
           // Eviction needs entries that arrive after the backfill.
           await alice.chatRoom.sendMessage('one')

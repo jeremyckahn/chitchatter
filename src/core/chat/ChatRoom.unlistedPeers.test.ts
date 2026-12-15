@@ -74,9 +74,13 @@ describe('ChatRoom', () => {
   /** The texts of each history `peer` was sent, one array per history. */
   const transcriptTextsReceived = (peer: ReturnType<typeof createRawPeer>) =>
     peer.contentReceived.flatMap(({ peerAction, data }) =>
-      peerAction === PeerAction.MESSAGE_TRANSCRIPT && Array.isArray(data)
+      peerAction === PeerAction.MESSAGE_TRANSCRIPT &&
+      typeof data === 'object' &&
+      data !== null &&
+      'entries' in data &&
+      Array.isArray(data.entries)
         ? [
-            data.flatMap((entry: unknown) =>
+            data.entries.flatMap((entry: unknown) =>
               typeof entry === 'object' && entry !== null && 'text' in entry
                 ? [entry.text]
                 : []
@@ -240,15 +244,21 @@ describe('ChatRoom', () => {
       )
 
       const transcript = lurker.contentReceived.find(
-        ({ peerAction }) => peerAction === PeerAction.MESSAGE_TRANSCRIPT
+        ({ peerAction, peerId }) =>
+          peerAction === PeerAction.MESSAGE_TRANSCRIPT && peerId === 'peer-0'
       )
       const offer = lurker.contentReceived.find(
         ({ peerAction }) => peerAction === PeerAction.FILE_OFFER
       )
 
-      expect(transcript?.data).toEqual([
-        expect.objectContaining({ text: 'said before the lurker spoke up' }),
-      ])
+      expect(transcript?.data).toEqual({
+        authorKeys: [
+          await encryption.stringifyCryptoKey(keyPairs[0].publicKey),
+        ],
+        entries: [
+          expect.objectContaining({ text: 'said before the lurker spoke up' }),
+        ],
+      })
       expect(offer?.data).toEqual({
         magnetURI: magnetFor('peer-0'),
         fileKey: offeredKey(alice),

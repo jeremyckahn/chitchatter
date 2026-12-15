@@ -36,6 +36,11 @@ export enum ChatRoomEvent {
   SELF_FILE_OFFER_CHANGE = 'selfFileOfferChange',
   SENDING_STATE_CHANGE = 'sendingStateChange',
   CONNECTION_TYPES_CHANGE = 'connectionTypesChange',
+  /**
+   * More history was turned away because it was malformed or its authors had
+   * not signed it. Read the running total with `getRejectedHistoryCount`.
+   */
+  REJECTED_HISTORY_CHANGE = 'rejectedHistoryChange',
   ERROR = 'error',
 }
 
@@ -58,6 +63,8 @@ export enum ChatRoomErrorContext {
   CHALLENGE_PEER_IDENTITY = 'challengePeerIdentity',
   GREET_PEER = 'greetPeer',
   LEAVE = 'leave',
+  RECEIVE_MESSAGE = 'receiveMessage',
+  RECEIVE_TRANSCRIPT = 'receiveTranscript',
   REFRESH_CONNECTION_TYPES = 'refreshConnectionTypes',
   RESCIND_FILE_OFFER = 'rescindFileOffer',
   SEND_INLINE_MEDIA = 'sendInlineMedia',
@@ -94,6 +101,7 @@ export interface ChatRoomEventPayloads {
   [ChatRoomEvent.CONNECTION_TYPES_CHANGE]: {
     connectionTypes: Readonly<Record<string, PeerConnectionType>>
   }
+  [ChatRoomEvent.REJECTED_HISTORY_CHANGE]: { rejectedHistoryCount: number }
   [ChatRoomEvent.ERROR]: { error: Error; context: ChatRoomErrorContext }
 }
 

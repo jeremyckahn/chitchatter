@@ -12,6 +12,13 @@ export type UnsentMessage = {
   text: string
   timeSent: number
   authorId: string
+  /**
+   * The author's signature over the message, as base64: made with the private
+   * key `authorId` derives from, over the statement
+   * `getMessageSignatureStatement` builds. It travels with the message, so a
+   * peer that relays it to a newcomer cannot change or invent it.
+   */
+  signature: string
 }
 
 /**
@@ -20,8 +27,8 @@ export type UnsentMessage = {
  * cannot set it.
  *
  * An entry either came live from its sender, whose identity check this client
- * ran, or was relayed in a transcript by some other peer, with no sender to
- * check at all. So at most one of these is ever set.
+ * ran, or was relayed in a transcript by some other peer, and stands on its
+ * author's signature alone. So at most one of these is ever set.
  */
 export type AuthorVerification = {
   /**
@@ -33,10 +40,11 @@ export type AuthorVerification = {
    */
   authorVerificationState?: PeerVerificationState
   /**
-   * The entry arrived in a transcript backfill: another peer's account of what
-   * was said before this client joined. The author it names is that peer's
-   * say-so and nothing here can check it, so it must never look like a message
-   * from a verified sender.
+   * The entry arrived in a transcript backfill: it was said before this client
+   * joined, and another peer relayed it. Its author's signature was checked
+   * before it was accepted, so the author it names wrote it. What the relaying
+   * peer can still do is leave messages out, so it is shown as history, apart
+   * from what arrived live.
    */
   isRelayed?: true
 }

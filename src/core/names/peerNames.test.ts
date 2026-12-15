@@ -56,6 +56,7 @@ const messageFrom = (
   timeSent: 1,
   timeReceived: 2,
   authorId,
+  signature: 'c2lnbmF0dXJl',
   ...overrides,
 })
 
@@ -366,6 +367,17 @@ describe('findUserIdsSharingPeerName', () => {
     expect([...shared].sort()).toEqual(['newcomer', userId1].sort())
   })
 
+  it('flags a relayed author that shares a generated name with a peer', () => {
+    // A relayed author signed what it wrote, so it holds a real key, and one
+    // ground to share a peer's name must be flagged like a live one.
+    const shared = findUserIdsSharingPeerName({
+      ...contextWith([peerWith(userId2, '')]),
+      messages: [messageFrom(userId1, { isRelayed: true })],
+    })
+
+    expect([...shared].sort()).toEqual([userId1, userId2].sort())
+  })
+
   it('flags two departed proven authors that share a generated name', () => {
     const shared = findUserIdsSharingPeerName({
       ...contextWith([]),
@@ -381,7 +393,6 @@ describe('findUserIdsSharingPeerName', () => {
       Partial<Pick<ReceivedMessage, 'authorVerificationState' | 'isRelayed'>>,
     ]
   >([
-    ['a relayed author', { isRelayed: true }],
     [
       'an unverified author',
       { authorVerificationState: PeerVerificationState.UNVERIFIED },
@@ -392,9 +403,9 @@ describe('findUserIdsSharingPeerName', () => {
     ],
     ['a remote author with no verification verdict', {}],
   ])('does not flag anyone when %s matches a peer name', (_, overrides) => {
-    // Relayed, unverified, and verdict-less remote messages carry no proof of
-    // key ownership; counting them would let an attacker forge arbitrary author
-    // ids and poison badges.
+    // Unverified and verdict-less live messages carry no proof of key
+    // ownership; counting them would let an attacker forge arbitrary author ids
+    // and poison badges.
     const shared = findUserIdsSharingPeerName({
       ...contextWith([peerWith(userId2, '')]),
       messages: [messageFrom(userId1, overrides)],
@@ -410,6 +421,7 @@ describe('findUserIdsSharingPeerName', () => {
       text: 'sending',
       timeSent: 1,
       authorId: userId1,
+      signature: 'c2lnbmF0dXJl',
     }
 
     expect(isMessageAuthorKeyProven(ownReceived, userId1)).toBe(true)
@@ -444,6 +456,7 @@ describe('findUserIdsSharingPeerName', () => {
       timeSent: 1,
       timeReceived: 2,
       authorId: userId1,
+      signature: 'c2lnbmF0dXJl',
       authorVerificationState: PeerVerificationState.VERIFIED,
     }
 
@@ -472,6 +485,7 @@ describe('isMessageAuthorKeyProven', () => {
       text: 'hi',
       timeSent: 1,
       authorId: 'self',
+      signature: 'c2lnbmF0dXJl',
     }
 
     expect(isMessageAuthorKeyProven(unsent, 'self')).toBe(true)
@@ -481,25 +495,29 @@ describe('isMessageAuthorKeyProven', () => {
     ).toBe(true)
   })
 
-  it('rejects relayed, unverified, verifying, and verdict-less remote messages', () => {
-    const foreignUnsent: UnsentMessage = {
-      id: 'foreign-unsent',
-      text: 'hi',
-      timeSent: 1,
-      authorId: 'peer-1',
-    }
-
-    expect(isMessageAuthorKeyProven(foreignUnsent, 'self')).toBe(false)
-    expect(isMessageAuthorKeyProven(messageFrom('peer-1'), 'self')).toBe(false)
+  it('accepts relayed entries, whose signatures were checked on arrival', () => {
     expect(
       isMessageAuthorKeyProven(messageFrom('self', { isRelayed: true }), 'self')
-    ).toBe(false)
+    ).toBe(true)
     expect(
       isMessageAuthorKeyProven(
         messageFrom('peer-1', { isRelayed: true }),
         'self'
       )
-    ).toBe(false)
+    ).toBe(true)
+  })
+
+  it('rejects unverified, verifying, and verdict-less remote messages', () => {
+    const foreignUnsent: UnsentMessage = {
+      id: 'foreign-unsent',
+      text: 'hi',
+      timeSent: 1,
+      authorId: 'peer-1',
+      signature: 'c2lnbmF0dXJl',
+    }
+
+    expect(isMessageAuthorKeyProven(foreignUnsent, 'self')).toBe(false)
+    expect(isMessageAuthorKeyProven(messageFrom('peer-1'), 'self')).toBe(false)
     expect(
       isMessageAuthorKeyProven(
         messageFrom('peer-1', {

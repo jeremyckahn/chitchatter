@@ -17,11 +17,14 @@ const magnetURI = `magnet:?xt=urn:btih:${'e'.repeat(40)}`
 
 const fileKey = 'k'.repeat(43)
 
+const signature = 'c2lnbmF0dXJl'
+
 const message = (overrides: Record<string, unknown> = {}) => ({
   id: 'm1',
   text: 'hello',
   timeSent: 1_000,
   authorId: 'user-1',
+  signature,
   ...overrides,
 })
 
@@ -31,13 +34,14 @@ const media = (overrides: Record<string, unknown> = {}) => ({
   fileKey,
   timeSent: 1_000,
   authorId: 'user-1',
+  signature,
   ...overrides,
 })
 
 const receivedAt = 5_000
 
 describe('parseUnsentMessage', () => {
-  it('returns the four fields of a valid message', () => {
+  it('returns the five fields of a valid message', () => {
     expect(parseUnsentMessage(message())).toEqual(message())
   })
 
@@ -74,6 +78,10 @@ describe('parseUnsentMessage', () => {
     ['a NaN timestamp', message({ timeSent: NaN })],
     ['an infinite timestamp', message({ timeSent: Infinity })],
     ['a timestamp beyond the Date range', message({ timeSent: 8.64e15 + 1 })],
+    ['a missing signature', message({ signature: undefined })],
+    ['an empty signature', message({ signature: '' })],
+    ['a non-base64 signature', message({ signature: 'not base64!' })],
+    ['an oversized signature', message({ signature: 'A'.repeat(2_049) })],
   ])('rejects %s', (_label, input) => {
     expect(parseUnsentMessage(input)).toBeNull()
   })
@@ -125,7 +133,13 @@ describe('parseUnsentInlineMedia', () => {
 
   it('drops a transcript entry whose media has no key', () => {
     const parsed = parseTranscript(
-      [media({ id: 'keyless', fileKey: undefined }), media({ id: 'ok' })],
+      {
+        authorKeys: [],
+        entries: [
+          media({ id: 'keyless', fileKey: undefined }),
+          media({ id: 'ok' }),
+        ],
+      },
       { limit: 10, receivedAt }
     )
 
@@ -172,20 +186,67 @@ describe('parseFileOfferMetadata', () => {
 })
 
 describe('parseTranscript', () => {
-  const parse = (value: unknown, limit = 10) =>
+  const parseRaw = (value: unknown, limit = 10) =>
     parseTranscript(value, { limit, receivedAt })
+
+  const parse = (entries: unknown, limit = 10) =>
+    parseRaw({ authorKeys: [], entries }, limit)
 
   it.each([
     ['null', null],
     ['a string', 'abc'],
-    ['an object', { length: 1, 0: message() }],
     ['a number', 3],
+    ['a bare list of entries', [message()]],
+    ['an array-like object', { length: 1, 0: message() }],
+    ['a transcript without keys', { entries: [message()] }],
+    ['a transcript without entries', { authorKeys: [] }],
+    [
+      'a transcript whose keys are not a list',
+      { entries: [], authorKeys: 'AAAA' },
+    ],
+    [
+      'a transcript whose entries are not a list',
+      { entries: {}, authorKeys: [] },
+    ],
   ])('is null for %s', (_label, value) => {
-    expect(parse(value)).toBeNull()
+    expect(parseRaw(value)).toBeNull()
   })
 
   it('is empty for an empty list', () => {
-    expect(parse([])).toEqual({ messageLog: [], discardedCount: 0 })
+    expect(parse([])).toEqual({
+      messageLog: [],
+      authorKeys: [],
+      discardedCount: 0,
+      malformedCount: 0,
+    })
+  })
+
+  it('keeps each well-formed author key once, and nothing else', () => {
+    const parsed = parseRaw({
+      entries: [],
+      authorKeys: ['AAAA', 'AAAA', 'not a key', 7, 'A'.repeat(4_097), 'BBBB'],
+    })
+
+    expect(parsed?.authorKeys).toEqual(['AAAA', 'BBBB'])
+  })
+
+  it('looks at no more author keys than the limit allows entries', () => {
+    const parsed = parseRaw(
+      { entries: [], authorKeys: ['AAAA', 'BBBB', 'CCCC'] },
+      2
+    )
+
+    expect(parsed?.authorKeys).toEqual(['AAAA', 'BBBB'])
+  })
+
+  it('discards an entry that is not signed', () => {
+    const parsed = parse([
+      message({ id: 'unsigned', signature: undefined }),
+      message({ id: 'ok' }),
+    ])
+
+    expect(parsed?.messageLog.map(({ id }) => id)).toEqual(['ok'])
+    expect(parsed?.discardedCount).toBe(1)
   })
 
   it('stamps every entry with the receipt time, replacing the sender’s', () => {
@@ -251,7 +312,12 @@ describe('parseTranscript', () => {
     // `slice(-0)` is `slice(0)`.
     const parsed = parse([message()], 0)
 
-    expect(parsed).toEqual({ messageLog: [], discardedCount: 1 })
+    expect(parsed).toEqual({
+      messageLog: [],
+      authorKeys: [],
+      discardedCount: 1,
+      malformedCount: 0,
+    })
   })
 
   it('does work bounded by the limit, however long the list claims to be', () => {
@@ -287,6 +353,8 @@ describe('parseTranscript', () => {
 
     expect(parsed?.messageLog.map(({ id }) => id)).toEqual(['a', 'b'])
     expect(parsed?.discardedCount).toBe(3)
+    // Only the one within the limit is malformed; the cut ones are not judged.
+    expect(parsed?.malformedCount).toBe(1)
   })
 })
 

@@ -126,11 +126,9 @@ export const Message = ({ message, showAuthor, userId }: MessageProps) => {
   const isAuthorUnverified =
     authorVerificationState === PeerVerificationState.UNVERIFIED
 
-  const isRelayed = isMessageReceived(message) && message.isRelayed === true
-
-  // Only a sender that has proven it holds the key can be vouched for by the
-  // key's fingerprint. An unverified, still-verifying or relayed author may
-  // name any user id, and showing that id's fingerprint would lend it weight.
+  // Only an author that has proven it holds the key can be vouched for by the
+  // key's fingerprint. An unverified or still-verifying sender may name any
+  // user id, and showing that id's fingerprint would lend it weight.
   const isAuthorKeyProven = isMessageAuthorKeyProven(message, userId)
 
   const authorFingerprint = isAuthorKeyProven
@@ -144,9 +142,6 @@ export const Message = ({ message, showAuthor, userId }: MessageProps) => {
   if (isAuthorUnverified) {
     outline = '2px dashed'
     outlineColor = 'error.main'
-  } else if (isRelayed) {
-    outline = '1px dashed'
-    outlineColor = 'warning.main'
   }
 
   return (
@@ -174,7 +169,6 @@ export const Message = ({ message, showAuthor, userId }: MessageProps) => {
           <SharedPeerNameBadge userId={message.authorId} />
           <AuthorVerificationBadge
             verificationState={authorVerificationState}
-            isRelayed={isRelayed}
           />
         </Typography>
       )}

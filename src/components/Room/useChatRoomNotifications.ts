@@ -29,6 +29,8 @@ const userFacingErrorMessages: Record<ChatRoomErrorContext, string | null> = {
   [ChatRoomErrorContext.SEND_TYPING_STATUS]: null,
   [ChatRoomErrorContext.STOP_SEEDING]: null,
   [ChatRoomErrorContext.LEAVE]: null,
+  [ChatRoomErrorContext.RECEIVE_MESSAGE]: null,
+  [ChatRoomErrorContext.RECEIVE_TRANSCRIPT]: null,
 }
 
 /**

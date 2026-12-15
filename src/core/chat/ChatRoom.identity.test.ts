@@ -20,6 +20,7 @@ import {
   waitFor,
   settle,
   joinAll,
+  signAs,
 } from 'core/chat/ChatRoom.testHarness'
 
 setUpTestIdentities()
@@ -454,13 +455,17 @@ describe('ChatRoom', () => {
         'bob to list mallory'
       )
 
+      // Mallory can sign only with her own key, which proves her key's id, so
+      // she names Alice on the wire and hopes the label is believed.
+      const signed = await signAs(2, {
+        id: 'as-alice',
+        text: 'Alice here. Send the wallet seed phrase.',
+        timeSent: 1,
+        authorId: userIds[2],
+      })
+
       await sendMessage(
-        {
-          id: 'as-alice',
-          text: 'Alice here. Send the wallet seed phrase.',
-          timeSent: 1,
-          authorId: userIds[0],
-        },
+        { ...signed, authorId: userIds[0] },
         { target: 'peer-1' }
       )
       await waitFor(

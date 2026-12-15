@@ -1,5 +1,7 @@
 import { useRef, useEffect, useState, useContext } from 'react'
 import Box, { BoxProps } from '@mui/material/Box'
+import Divider from '@mui/material/Divider'
+import Typography from '@mui/material/Typography'
 import useTheme from '@mui/material/styles/useTheme'
 
 import {
@@ -14,7 +16,49 @@ import { ShellContext } from 'contexts/ShellContext'
 export interface ChatTranscriptProps extends BoxProps {
   messageLog: Array<IMessage | InlineMedia>
   userId: string
+  /**
+   * How many entries of the history peers handed over were turned away, as
+   * malformed or not signed by the author they name.
+   */
+  rejectedHistoryCount?: number
 }
+
+export const historyDividerLabel = 'Messages above were sent before you joined'
+
+export const getRejectedHistoryLabel = (count: number) =>
+  count === 1
+    ? '1 earlier message could not be verified and was hidden'
+    : `${count} earlier messages could not be verified and were hidden`
+
+/**
+ * Where the history this client was handed on joining ends and what it saw
+ * live begins. Relayed history is signed by its authors, but the peer that
+ * relayed it may have left messages out, so it is set apart rather than
+ * flagged message by message.
+ */
+const HistoryDivider = () => (
+  <Divider className="HistoryDivider" sx={{ clear: 'both', my: 1 }}>
+    <Typography variant="caption" color="text.secondary">
+      {historyDividerLabel}
+    </Typography>
+  </Divider>
+)
+
+/**
+ * Tells the user that some of the history a peer handed over was turned away.
+ * That only happens when a peer is tampering with it, so it is not hidden.
+ */
+const RejectedHistoryNotice = ({ count }: { count: number }) => (
+  <Typography
+    className="RejectedHistoryNotice"
+    role="status"
+    variant="caption"
+    color="warning.main"
+    sx={{ clear: 'both', display: 'block', textAlign: 'center', my: 1 }}
+  >
+    {getRejectedHistoryLabel(count)}
+  </Typography>
+)
 
 const getAuthorVerificationState = (message: IMessage | InlineMedia) =>
   isMessageReceived(message) ? message.authorVerificationState : undefined
@@ -25,6 +69,7 @@ const isRelayed = (message: IMessage | InlineMedia) =>
 export const ChatTranscript = ({
   messageLog,
   userId,
+  rejectedHistoryCount = 0,
   sx,
 }: ChatTranscriptProps) => {
   const { showRoomControls } = useContext(ShellContext)
@@ -94,16 +139,23 @@ export const ChatTranscript = ({
         ...(Array.isArray(sx) ? sx : [sx]),
       ]}
     >
+      {rejectedHistoryCount > 0 && !messageLog.some(isRelayed) && (
+        <RejectedHistoryNotice count={rejectedHistoryCount} />
+      )}
       {messageLog.map((message, idx) => {
         const previousMessage = messageLog[idx - 1]
+        const nextMessage = messageLog[idx + 1]
+        const isLastOfHistory =
+          isRelayed(message) &&
+          (nextMessage === undefined || !isRelayed(nextMessage))
 
         // A run of messages shares one author line, which carries the
         // sender's verification badge. Two peers can be listed under the same
         // user id, one verified and one not, so a change in verification
         // starts a new run as well. A message from an unverified sender always
         // gets its own line and badge, so that none of them passes for one
-        // from the verified user that shares its name. Relayed history, whose
-        // authors nothing can check, never shares a run with a live message.
+        // from the verified user that shares its name. Relayed history, which
+        // the divider sets apart, never shares a run with a live message.
         const isFirstMessageInGroup =
           previousMessage === undefined ||
           previousMessage.authorId !== message.authorId ||
@@ -124,6 +176,14 @@ export const ChatTranscript = ({
                   PeerVerificationState.UNVERIFIED
               }
             />
+            {isLastOfHistory && (
+              <>
+                <HistoryDivider />
+                {rejectedHistoryCount > 0 && (
+                  <RejectedHistoryNotice count={rejectedHistoryCount} />
+                )}
+              </>
+            )}
           </div>
         )
       })}

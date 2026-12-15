@@ -1,3 +1,5 @@
+import { UnsentInlineMedia, UnsentMessage } from 'core/models/chat'
+
 /**
  * The wire payloads exchanged between peers.
  *
@@ -34,4 +36,17 @@ export type IdentityChallenge = {
 export type IdentityProof = {
   challenge: string
   identitySignatureBase64: string
+}
+
+/**
+ * The history a peer hands a newcomer to a public room.
+ *
+ * Each entry is signed by its author (see `UnsentMessage.signature`), and
+ * `authorKeys` holds the public key of each author once. Keys carry no label:
+ * a receiver matches each to its author by deriving the user id it belongs
+ * to, so a sender cannot pair an author with a key of its own choosing.
+ */
+export type MessageTranscript = {
+  authorKeys: string[]
+  entries: Array<UnsentMessage | UnsentInlineMedia>
 }
