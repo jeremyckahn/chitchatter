@@ -1,7 +1,8 @@
-import { PostMessageEventName } from '../src/models/sdk'
+import { ChatEmbedAttributes, PostMessageEventName } from '../src/models/sdk'
+import { QueryParamKeys } from '../src/models/shell'
 import { itemAt } from '../src/test-utils/itemAt'
 
-import './sdk'
+import { defaultRoot } from './sdk'
 
 const rootUrl = 'https://chitchatter.example/'
 const rootUrlOrigin = new URL(rootUrl).origin
@@ -40,6 +41,16 @@ const createChatRoom = (userName: string) => {
   iframe.dispatchEvent(new Event('load'))
 
   return { chatRoom, contentWindow, postMessage }
+}
+
+const getIframeSrc = (chatRoom: HTMLElement) => {
+  const src = chatRoom.shadowRoot?.querySelector('iframe')?.getAttribute('src')
+
+  if (src === null || src === undefined) {
+    throw new Error('Expected the chat-room iframe to have a src')
+  }
+
+  return new URL(src)
 }
 
 const requestConfigFrom = (source: Window) => {
@@ -85,5 +96,37 @@ describe('chat-room', () => {
       },
       rootUrlOrigin,
     ])
+  })
+
+  test('requests the page URL as a public room when no attributes are set', () => {
+    const chatRoom = document.createElement('chat-room')
+
+    document.body.appendChild(chatRoom)
+
+    const src = getIframeSrc(chatRoom)
+
+    expect(src.origin).toBe(new URL(defaultRoot).origin)
+    expect(src.pathname).toBe(
+      `/public/${encodeURIComponent(window.location.href)}`
+    )
+    expect(src.searchParams.has(QueryParamKeys.IS_EMBEDDED)).toBe(true)
+    expect(src.searchParams.has(QueryParamKeys.GET_SDK_CONFIG)).toBe(true)
+    expect(src.searchParams.get(QueryParamKeys.PARENT_DOMAIN)).toBe(
+      encodeURIComponent(window.location.origin)
+    )
+  })
+
+  test('requests the named room when the room attribute is set', () => {
+    const chatRoom = document.createElement('chat-room')
+
+    chatRoom.setAttribute(ChatEmbedAttributes.ROOT_URL, rootUrl)
+    chatRoom.setAttribute(ChatEmbedAttributes.ROOM_NAME, 'my room')
+
+    document.body.appendChild(chatRoom)
+
+    const src = getIframeSrc(chatRoom)
+
+    expect(src.origin).toBe(rootUrlOrigin)
+    expect(src.pathname).toBe(`/public/${encodeURIComponent('my room')}`)
   })
 })
