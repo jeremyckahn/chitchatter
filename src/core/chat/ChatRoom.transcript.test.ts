@@ -313,6 +313,70 @@ describe('ChatRoom', () => {
       expect(alice.chatRoom.getRejectedHistoryCount()).toBe(0)
     })
 
+    it('checks one transcript per peer, however often it resends one', async () => {
+      // Otherwise the count of rejected history would be the attacker's to
+      // set, and every copy would be checked again.
+      const alice = createClient(network, 0)
+      const forged = {
+        authorKeys: [await publicKeyStringOf(2)],
+        entries: [
+          await signAs(2, { ...text('as-alice'), authorId: userIds[0] }),
+        ],
+      }
+
+      await alice.chatRoom.join()
+
+      const mallory = createRawPeer(network, 'peer-9')
+
+      await mallory.announce(await metadataOf(2))
+      await waitFor(
+        () => alice.chatRoom.getPeers().length === 1,
+        'alice to list mallory'
+      )
+
+      for (let i = 0; i < 5; i++) {
+        await sendTranscriptFrom(mallory.transport, forged)
+      }
+      await waitFor(
+        () => alice.chatRoom.getRejectedHistoryCount() > 0,
+        'the forged entry to be turned away'
+      )
+      await settle()
+
+      expect(alice.chatRoom.getRejectedHistoryCount()).toBe(1)
+    })
+
+    it('still checks the transcript of another peer after one was turned away', async () => {
+      const alice = createClient(network, 0)
+      const forged = {
+        authorKeys: [await publicKeyStringOf(2)],
+        entries: [
+          await signAs(2, { ...text('as-alice'), authorId: userIds[0] }),
+        ],
+      }
+
+      await alice.chatRoom.join()
+      await serveAsMallory(forged)
+      await waitFor(
+        () => alice.chatRoom.getRejectedHistoryCount() === 1,
+        'the first forged entry to be turned away'
+      )
+
+      const trudy = createRawPeer(network, 'peer-8')
+
+      await trudy.announce(await metadataOf(1))
+      await sendTranscriptFrom(trudy.transport, {
+        authorKeys: [await publicKeyStringOf(1)],
+        entries: [
+          await signAs(1, { ...text('as-alice-too'), authorId: userIds[0] }),
+        ],
+      })
+      await waitFor(
+        () => alice.chatRoom.getRejectedHistoryCount() === 2,
+        'the second forged entry to be turned away'
+      )
+    })
+
     it('drops an entry whose text was changed after its author signed it', async () => {
       const alice = createClient(network, 0)
       const genuine = await signAs(1, {

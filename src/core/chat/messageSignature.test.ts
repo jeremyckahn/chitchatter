@@ -12,6 +12,7 @@ import {
   verifyMessageSignature,
   verifyTranscriptEntries,
 } from 'core/chat/messageSignature'
+import { parseUnsentMessage } from 'core/chat/messageValidation'
 import { encryption } from 'core/crypto/Encryption'
 import { ActionNamespace } from 'core/transport/types'
 import { itemAt } from 'test-utils/itemAt'
@@ -151,6 +152,25 @@ describe('verifyMessageSignature', () => {
     ).toBe(false)
     expect(await verify({ ...signed, fileKey: 'j'.repeat(43) })).toBe(false)
   })
+
+  it.each([
+    ['empty', ''],
+    ['a lone surrogate', '\ud800 alone'],
+    ['emoji and combining marks', '😀 e\u0301'],
+    ['a right-to-left override', '\u202e reversed'],
+    ['JSON punctuation', '"],["inlineMedia","'],
+    ['a NUL character', 'a\u0000b'],
+  ])(
+    'verifies %s text after the JSON round trip the transport makes',
+    async (_label, body) => {
+      const signed = await sign(text({ text: body }))
+      // What a receiver does with the frame: parse the JSON, then validate it.
+      const received = parseUnsentMessage(JSON.parse(JSON.stringify(signed)))
+
+      expect(received).toEqual(signed)
+      expect(received && (await verify(received))).toBe(true)
+    }
+  )
 
   it('rejects a signature by another key', async () => {
     expect(await verify(await sign(text(), bob))).toBe(false)

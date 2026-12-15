@@ -297,6 +297,14 @@ export class ChatRoom extends EventTarget {
   private hasBackfilled = false
 
   /**
+   * The peers whose transcript has been checked. A peer greets a newcomer
+   * with one, so a second is ignored: otherwise a peer could resend history
+   * nobody signed until the count of rejected entries said whatever it liked,
+   * and have every copy checked again.
+   */
+  private transcriptPeerIds: Set<string> = new Set()
+
+  /**
    * How many entries of the history peers handed over were turned away, as
    * malformed or not signed by the author they name. Shown to the user, since
    * it means a peer tried to put words in someone's mouth.
@@ -507,6 +515,7 @@ export class ChatRoom extends EventTarget {
     this.peersBeingHandedOver.clear()
     this.messagesAwaitingVerdict.clear()
     this.heldTranscripts.clear()
+    this.transcriptPeerIds.clear()
     this.deliveries.clear()
 
     if (this.isTyping) {
@@ -1109,6 +1118,8 @@ export class ChatRoom extends EventTarget {
     // never overwrites messages this peer already has.
     if (this.hasBackfilled || this.messageLog.length) return
 
+    if (this.transcriptPeerIds.has(peerId)) return
+
     const parsed = parseTranscript(payload, {
       limit: this.transcriptSizeLimit,
       receivedAt: this.adapters.clock.now(),
@@ -1158,6 +1169,8 @@ export class ChatRoom extends EventTarget {
    * must not use up the chance of a later peer's.
    */
   private applyBackfill = async (peerId: string, parsed: ParsedTranscript) => {
+    this.transcriptPeerIds.add(peerId)
+
     try {
       const { entries, rejectedCount, authorKeys } =
         await verifyTranscriptEntries({
