@@ -61,6 +61,7 @@ e2e/
 │   ├── peer-list-download-seeding.test.ts # A peer-list download stops seeding on withdrawal and on leaving
 │   ├── private-room.test.ts     # Room passwords gate peers; old, shared and unreadable room links
 │   ├── room.test.ts             # Room functionality tests
+│   ├── sdk.test.ts              # The SDK's <chat-room> embed joins its room and passes its configuration
 │   └── settings.test.ts         # Settings and preferences tests
 └── README.md                    # This file
 ```
@@ -113,6 +114,13 @@ These tests need a peer that does something the app's UI cannot: write a file of
 - It also stops being seeded once the downloader leaves the room
 
 They read the offer with a hostile peer that only listens, and check for seeding by having a fresh client try to download the file.
+
+### SDK Embed Tests (`tests/sdk.test.ts`)
+
+- A `<chat-room>` with no attributes joins the public room named after the embedding page, which a visitor who opens that room directly shares
+- The element's attributes reach the embedded app: `room` picks the room and `color-mode` its theme
+
+The test builds `sdk/sdk.ts` with Parcel, as `npm run build:sdk` does, but with the local app as the default root. It serves the result from a host page on another origin.
 
 ## Authoring Tests with Playwright Codegen
 

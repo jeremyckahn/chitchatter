@@ -154,6 +154,11 @@ class ChatEmbed extends HTMLElement {
     iframe.addEventListener('load', () => {
       this.listenForConfigRequest()
     })
+
+    // NOTE: attributeChangedCallback only runs for attributes that are
+    // present, so an element with none of them would otherwise never give its
+    // iframe a src and would stay blank.
+    this.updateIframeAttributes()
   }
 
   disconnectedCallback() {
