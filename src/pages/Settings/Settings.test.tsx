@@ -94,3 +94,29 @@ describe('Settings profile import', () => {
     expect(showAlert).not.toHaveBeenCalled()
   })
 })
+
+describe('Settings auto-load media', () => {
+  beforeEach(() => {
+    vi.spyOn(notification, 'requestPermission').mockResolvedValue()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    updateUserSettings.mockClear()
+  })
+
+  test('saves the choice when the switch is turned off', async () => {
+    const { getByRole } = render(<Settings userId="user-1" />, {
+      wrapper: Wrapper,
+    })
+    const toggle = getByRole('checkbox', { name: 'Auto-load media' })
+
+    expect(toggle).toBeChecked()
+
+    fireEvent.click(toggle)
+
+    await waitFor(() =>
+      expect(updateUserSettings).toHaveBeenCalledWith({ autoLoadMedia: false })
+    )
+  })
+})

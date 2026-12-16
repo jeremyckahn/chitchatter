@@ -8,6 +8,25 @@ export interface SerializedUserSettings
   privateKey: string
 }
 
+/**
+ * Settings added since profiles could first be exported, with the value a
+ * profile that predates each one takes. An exported profile is user data, so
+ * an older one still has to import.
+ */
+const defaultsForLaterSettings = {
+  autoLoadMedia: true,
+} as const satisfies Partial<SerializedUserSettings>
+
+/**
+ * Brings a parsed profile up to the current shape by filling in settings it
+ * predates. Values it does hold are kept as they are, for
+ * {@link isSerializedUserSettings} to check.
+ */
+export const migrateSerializedUserSettings = (data: unknown): unknown =>
+  typeof data === 'object' && data !== null
+    ? { ...defaultsForLaterSettings, ...data }
+    : data
+
 export const isSerializedUserSettings = (
   data: any
 ): data is SerializedUserSettings => {
@@ -28,6 +47,8 @@ export const isSerializedUserSettings = (
     typeof data.showActiveTypingStatus === 'boolean' &&
     'isEnhancedConnectivityEnabled' in data &&
     typeof data.isEnhancedConnectivityEnabled === 'boolean' &&
+    'autoLoadMedia' in data &&
+    typeof data.autoLoadMedia === 'boolean' &&
     'publicKey' in data &&
     typeof data.publicKey === 'string' &&
     'privateKey' in data &&

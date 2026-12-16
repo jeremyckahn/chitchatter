@@ -16,6 +16,11 @@ export interface UserSettings {
   playSoundOnNewMessage: boolean
   showNotificationOnNewMessage: boolean
   showActiveTypingStatus: boolean
+  /**
+   * Whether inline media in a room downloads by itself once its message is on
+   * screen. Off, each item waits for the user to load it.
+   */
+  autoLoadMedia: boolean
   isEnhancedConnectivityEnabled: boolean
   publicKey: CryptoKeyPair['publicKey']
   privateKey: CryptoKeyPair['privateKey']

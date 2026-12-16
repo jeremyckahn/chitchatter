@@ -22,6 +22,7 @@ beforeAll(async () => {
     playSoundOnNewMessage: true,
     showNotificationOnNewMessage: true,
     showActiveTypingStatus: true,
+    autoLoadMedia: true,
     isEnhancedConnectivityEnabled: true,
     publicKey,
     privateKey,

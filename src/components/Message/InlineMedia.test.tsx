@@ -7,20 +7,18 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { itemAt } from 'test-utils/itemAt'
-
+import { DownloadRejectionReason } from 'core/adapters/types'
 import {
-  InlineFile,
-  InlineMediaView,
   getInlineMediaMimeType,
   inlineMediaMimeTypes,
-} from './InlineMedia'
+  MAX_INLINE_MEDIA_BYTES,
+} from 'core/chat/inlineMediaPolicy'
+import { itemAt } from 'test-utils/itemAt'
+
+import { InlineFile, InlineMediaView } from './InlineMedia'
 import { InlineMediaDownloadState } from './useInlineMediaDownload'
 
 type InlineFileSource = Parameters<typeof InlineFile>[0]['file']
-
-// Matches render-media's MAX_BLOB_LENGTH
-const maxInlineMediaBytes = 200 * 1000 * 1000
 
 const blobsByUrl = new Map<string, Blob>()
 let createObjectURL = vi.fn<(obj: Blob | MediaSource) => string>()
@@ -276,7 +274,7 @@ describe('InlineFile unsupported and failing files', () => {
   })
 
   test('shows a message and does not read files over the size limit', () => {
-    const file = fileStub('photo.png', maxInlineMediaBytes + 1)
+    const file = fileStub('photo.png', MAX_INLINE_MEDIA_BYTES + 1)
 
     render(<InlineFile file={file} />)
 
@@ -286,7 +284,7 @@ describe('InlineFile unsupported and failing files', () => {
   })
 
   test('still previews a file exactly at the size limit', async () => {
-    render(<InlineFile file={fileStub('photo.png', maxInlineMediaBytes)} />)
+    render(<InlineFile file={fileStub('photo.png', MAX_INLINE_MEDIA_BYTES)} />)
 
     await findThumbnail()
   })
@@ -338,6 +336,47 @@ describe('InlineFile blob URL cleanup', () => {
 })
 
 describe('InlineMediaView', () => {
+  test('shows nothing while the message waits to be scrolled to', () => {
+    const { container } = render(
+      <InlineMediaView download={{ state: InlineMediaDownloadState.PENDING }} />
+    )
+
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  test('offers to load media when auto-loading is off', async () => {
+    const load = vi.fn()
+
+    render(
+      <InlineMediaView
+        download={{ state: InlineMediaDownloadState.NOT_REQUESTED, load }}
+      />
+    )
+
+    screen.getByText('Auto-load media is off')
+    await userEvent.click(screen.getByRole('button', { name: 'Load' }))
+
+    expect(load).toHaveBeenCalledOnce()
+  })
+
+  test.each([
+    [DownloadRejectionReason.TOO_LARGE, 'Media too large to show'],
+    [DownloadRejectionReason.TOO_MANY_FILES, 'Too many files to show'],
+  ])(
+    'says why refused media is not shown (%s), with nothing to click',
+    (reason, message) => {
+      render(
+        <InlineMediaView
+          download={{ state: InlineMediaDownloadState.REJECTED, reason }}
+        />
+      )
+
+      screen.getByText(message)
+      expect(screen.queryByRole('button')).not.toBeInTheDocument()
+      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    }
+  )
+
   test('shows a spinner while the media downloads', () => {
     render(
       <InlineMediaView download={{ state: InlineMediaDownloadState.LOADING }} />

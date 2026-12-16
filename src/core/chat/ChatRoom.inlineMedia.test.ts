@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ChatRoomErrorContext, ChatRoomEvent } from 'core/chat/events'
+import { MAX_INLINE_MEDIA_BYTES } from 'core/chat/inlineMediaPolicy'
 import { PeerAction } from 'core/models/network'
 import { isFileKey, isInlineMedia } from 'core/models/chat'
 import {
@@ -72,6 +74,41 @@ describe('ChatRoom', () => {
         fileKey: offeredKey(alice),
       })
     })
+
+    it.each([
+      [
+        'a video, which cannot be previewed',
+        [{ name: 'holiday.mp4', type: 'video/mp4', size: 250_000_000 }],
+      ],
+      [
+        'images over the byte limit together',
+        [
+          { name: 'a.png', type: 'image/png', size: MAX_INLINE_MEDIA_BYTES },
+          { name: 'b.png', type: 'image/png', size: 1 },
+        ],
+      ],
+    ])(
+      'refuses to post %s as inline media, and reports it',
+      async (_description, files) => {
+        const alice = createClient(network, 0)
+        const bob = createClient(network, 1)
+        const onError = vi.fn()
+
+        await joinAll(alice, bob)
+        alice.chatRoom.on(ChatRoomEvent.ERROR, onError)
+
+        await alice.chatRoom.sendInlineMedia(files)
+        await settle()
+
+        // Receivers would refuse it anyway, so nothing is seeded or posted.
+        expect(alice.fileTransfer.offer).not.toHaveBeenCalled()
+        expect(alice.chatRoom.getMessageLog()).toEqual([])
+        expect(bob.chatRoom.getMessageLog()).toEqual([])
+        expect(itemAt(onError.mock.calls, 0)[0]).toMatchObject({
+          context: ChatRoomErrorContext.SEND_INLINE_MEDIA,
+        })
+      }
+    )
 
     it('drops inline media that carries no usable key', async () => {
       const alice = createClient(network, 0)

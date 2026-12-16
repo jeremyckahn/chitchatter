@@ -1,9 +1,11 @@
 import { useContext, useState } from 'react'
 
 import { ChatRoom } from 'core/chat/ChatRoom'
-import { getInlineMediaFiles } from 'core/chat/fileOffers'
+import { planInlineMediaShare } from 'core/chat/fileOffers'
 import { ShellContext } from 'contexts/ShellContext'
 import { useChatRoomSelfFileOffer } from 'hooks/useChatRoomState'
+
+import { getInlineMediaShareNotice } from './inlineMediaShareNotice'
 
 /**
  * The part of a room these controls use. Narrower than `ChatRoom` on purpose,
@@ -48,7 +50,7 @@ export const useRoomFileShare = ({
 
   const handleFileShareStart = async (files: FileList) => {
     const fileArray = [...files]
-    const inlineMediaFiles = getInlineMediaFiles(fileArray)
+    const inlineMediaPlan = planInlineMediaShare(fileArray)
 
     // State holds the copy, not the live `FileList`: the input empties that
     // list in place when it is reset after selection, and the stop-sharing
@@ -76,10 +78,19 @@ export const useRoomFileShare = ({
         return
       }
 
-      showAlert('Encryption complete', { severity: 'success' })
+      const notice = getInlineMediaShareNotice(inlineMediaPlan)
 
-      if (inlineMediaFiles.length > 0) {
-        onInlineMediaUpload(inlineMediaFiles)
+      // One alert at a time is on screen, so the notice takes the place of the
+      // confirmation: it says the file is shared too, and is the part the
+      // sender would not otherwise know.
+      if (notice) {
+        showAlert(notice, { severity: 'info' })
+      } else {
+        showAlert('Encryption complete', { severity: 'success' })
+      }
+
+      if (inlineMediaPlan.inlineFiles.length > 0) {
+        onInlineMediaUpload([...inlineMediaPlan.inlineFiles])
       }
     } catch (_error) {
       showAlert('The file could not be shared', { severity: 'error' })

@@ -659,6 +659,18 @@ export class ChatRoom extends EventTarget {
   sendInlineMedia = async (files: readonly FileHandle[]) => {
     if (this.hasLeft) return
 
+    // Hosts pick the inline share with `planInlineMediaShare`, so this only
+    // catches one that did not. Receivers refuse such a share anyway; posting
+    // it would only leave a message nobody can load.
+    if (!isEveryFileInlineMedia(files)) {
+      this.reportError(
+        new Error('These files cannot be posted as inline media'),
+        ChatRoomErrorContext.SEND_INLINE_MEDIA
+      )
+
+      return
+    }
+
     this.setIsMessageSending(true)
 
     try {

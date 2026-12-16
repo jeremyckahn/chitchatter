@@ -24,6 +24,7 @@
     "fun-animal-names": "^0.1.1",
     "idb-chunk-store": "^1.0.1",
     "localforage": "^1.10.0",
+    "memory-chunk-store": "^1.3.5",
     "modern-normalize": "^2.0.0",
     "mui-markdown": "^0.5.5",
     "querystring": "^0.2.1",
@@ -50,7 +51,8 @@
     "uuid": "^14.0.0",
     "vite-plugin-babel-macros": "^1.0.6",
     "web-vitals": "^2.1.4",
-    "webrtc-adapter": "^8.2.4"
+    "webrtc-adapter": "^8.2.4",
+    "wormhole-crypto": "^0.3.1"
   },
   "scripts": {
     "start": "cross-env VITE_HOMEPAGE=$(npm pkg get homepage) vite --port 3000",

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DownloadOrigin } from 'core/adapters/types'
+import { inlineMediaDownloadLimits } from 'core/chat/inlineMediaPolicy'
 import { ChatRoomErrorContext, ChatRoomEvent } from 'core/chat/events'
 import { PeerAction } from 'core/models/network'
 import {
@@ -356,7 +357,10 @@ describe('ChatRoom', () => {
         await bob.fileTransfer.download(
           magnetFor('peer-0'),
           offeredKey(alice),
-          { origin: DownloadOrigin.INLINE_MEDIA }
+          {
+            origin: DownloadOrigin.INLINE_MEDIA,
+            limits: inlineMediaDownloadLimits,
+          }
         )
 
         const mallory = await createForger(2)
@@ -450,7 +454,10 @@ describe('ChatRoom', () => {
           await alice.fileTransfer.download(
             magnetFor('peer-2'),
             offeredKey(mallory),
-            { origin: DownloadOrigin.INLINE_MEDIA }
+            {
+              origin: DownloadOrigin.INLINE_MEDIA,
+              limits: inlineMediaDownloadLimits,
+            }
           )
 
           expect(aliceToMallory.getMessageLog()).toHaveLength(1)
@@ -645,7 +652,10 @@ describe('ChatRoom', () => {
           await alice.fileTransfer.download(
             magnetFor('peer-1'),
             offeredKey(bob, 1),
-            { origin: DownloadOrigin.INLINE_MEDIA }
+            {
+              origin: DownloadOrigin.INLINE_MEDIA,
+              limits: inlineMediaDownloadLimits,
+            }
           )
 
           bob.transport.leaveRoom()
@@ -939,7 +949,10 @@ describe('ChatRoom', () => {
           await bob.fileTransfer.download(
             magnetFor('peer-0'),
             offeredKey(alice),
-            { origin: DownloadOrigin.INLINE_MEDIA }
+            {
+              origin: DownloadOrigin.INLINE_MEDIA,
+              limits: inlineMediaDownloadLimits,
+            }
           )
 
           expect(bob.chatRoom.getMessageLog()).toHaveLength(1)
@@ -985,6 +998,7 @@ describe('ChatRoom', () => {
 
           await bob.fileTransfer.download(offered, offeredKey(alice), {
             origin: DownloadOrigin.INLINE_MEDIA,
+            limits: inlineMediaDownloadLimits,
           })
 
           const [send] = alice.transport.makeAction<FileOfferMetadata | null>(
@@ -1028,7 +1042,10 @@ describe('ChatRoom', () => {
           await alice.fileTransfer.download(
             magnetFor('peer-2'),
             offeredKey(mallory),
-            { origin: DownloadOrigin.INLINE_MEDIA }
+            {
+              origin: DownloadOrigin.INLINE_MEDIA,
+              limits: inlineMediaDownloadLimits,
+            }
           )
 
           expect(aliceToMallory.getMessageLog()).toHaveLength(1)
@@ -1332,6 +1349,7 @@ describe('ChatRoom', () => {
         await sendForgedInlineMedia(mallory, offerMagnet)
         await bob.fileTransfer.download(offerMagnet, peerFileKey, {
           origin: DownloadOrigin.INLINE_MEDIA,
+          limits: inlineMediaDownloadLimits,
         })
 
         expect(bob.chatRoom.getMessageLog().filter(isInlineMedia)).toHaveLength(
@@ -1364,6 +1382,7 @@ describe('ChatRoom', () => {
         await sendForgedInlineMedia(mallory, offerMagnet)
         await bob.fileTransfer.download(offerMagnet, peerFileKey, {
           origin: DownloadOrigin.INLINE_MEDIA,
+          limits: inlineMediaDownloadLimits,
         })
 
         // Later Bob also clicks download on Alice's offer: the first recorded
@@ -1419,7 +1438,10 @@ describe('ChatRoom', () => {
         await bob.fileTransfer.download(
           alternateMagnetFor('peer-0'),
           peerFileKey,
-          { origin: DownloadOrigin.INLINE_MEDIA }
+          {
+            origin: DownloadOrigin.INLINE_MEDIA,
+            limits: inlineMediaDownloadLimits,
+          }
         )
 
         expect(bobToMallory.getMessageLog().filter(isInlineMedia)).toHaveLength(

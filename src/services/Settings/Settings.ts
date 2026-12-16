@@ -3,6 +3,7 @@ import { saveAs } from 'file-saver'
 import { UserSettings } from 'core/models/settings'
 import {
   isSerializedUserSettings,
+  migrateSerializedUserSettings,
   serialization,
 } from 'core/settings/serialization'
 
@@ -34,7 +35,9 @@ export class SettingsService {
             throw new Error()
           }
 
-          const parsedFileResult = JSON.parse(fileReaderResult)
+          const parsedFileResult: unknown = migrateSerializedUserSettings(
+            JSON.parse(fileReaderResult)
+          )
 
           if (!isSerializedUserSettings(parsedFileResult)) {
             throw new Error()

@@ -1,14 +1,23 @@
 import CloseIcon from '@mui/icons-material/Close'
 import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
 import ButtonBase from '@mui/material/ButtonBase'
 import CircularProgress from '@mui/material/CircularProgress'
 import Dialog from '@mui/material/Dialog'
 import IconButton from '@mui/material/IconButton'
 import Typography from '@mui/material/Typography'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 
 import { useRoomFileTransferAdapter } from 'contexts/RoomFileTransferContext'
+import { SettingsContext } from 'contexts/SettingsContext'
+import { DownloadRejectionReason } from 'core/adapters/types'
+import {
+  getInlineMediaMimeType,
+  InlineMediaMimeType,
+  MAX_INLINE_MEDIA_BYTES,
+} from 'core/chat/inlineMediaPolicy'
 import { FileReference } from 'core/models/chat'
+import { useHasBeenVisible } from 'hooks/useHasBeenVisible'
 
 import {
   InlineMediaDownload,
@@ -28,66 +37,6 @@ const thumbnailMaxHeight = '300px'
 // Twice the default MUI Dialog margin (32px), so the full-size image never
 // touches the edges of the viewport.
 const imagePreviewViewportInset = '64px'
-
-// NOTE: These filename extensions are based on render-media, the upstream
-// library used to embed media files:
-// https://github.com/feross/render-media/blob/a445b2ab90fcd4a248552d32027b2bc6a02600c8/index.js#L15-L72
-//
-// SECURITY: Keep this map restricted to inert raster image and audio MIME
-// types. Files come from untrusted peers and their blob URLs live in the app's
-// own origin, so a format that can carry script runs with full access to the
-// app's storage when opened in its own tab. Active formats such as `.svg`
-// (`image/svg+xml`), `.html`, `.xml`, and `.pdf` must stay out of this map.
-export const inlineImageMimeTypes = {
-  '.bmp': 'image/bmp',
-  '.gif': 'image/gif',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.png': 'image/png',
-} as const satisfies Readonly<Record<`.${string}`, `image/${string}`>>
-
-export const inlineAudioMimeTypes = {
-  '.aac': 'audio/aac',
-  '.flac': 'audio/flac',
-  '.oga': 'audio/ogg',
-  '.ogg': 'audio/ogg',
-  '.wav': 'audio/wav',
-} as const satisfies Readonly<Record<`.${string}`, `audio/${string}`>>
-
-export const inlineMediaMimeTypes = {
-  ...inlineImageMimeTypes,
-  ...inlineAudioMimeTypes,
-} as const
-
-export type InlineMediaMimeType =
-  (typeof inlineMediaMimeTypes)[keyof typeof inlineMediaMimeTypes]
-
-const isInlineMediaExtension = (
-  ext: string
-): ext is keyof typeof inlineMediaMimeTypes =>
-  Object.hasOwn(inlineMediaMimeTypes, ext)
-
-const getNormalizedExtension = (fileName: string): string => {
-  const lastDotIndex = fileName.lastIndexOf('.')
-
-  if (lastDotIndex <= 0) return ''
-
-  return fileName.slice(lastDotIndex).toLowerCase()
-}
-
-export const getInlineMediaMimeType = (
-  fileName: string
-): InlineMediaMimeType | undefined => {
-  const extension = getNormalizedExtension(fileName)
-
-  return isInlineMediaExtension(extension)
-    ? inlineMediaMimeTypes[extension]
-    : undefined
-}
-
-// Matches render-media's MAX_BLOB_LENGTH, which this component used to
-// inherit through appendTo
-const maxInlineMediaBytes = 200 * 1000 * 1000
 
 const useBlobUrl = (
   file: Pick<InlineMediaFile, 'getBlob'>,
@@ -140,7 +89,7 @@ export const InlineFile = ({ file }: InlineFileProps) => {
   const fixedMimeType = getInlineMediaMimeType(name)
   const isImage = fixedMimeType?.startsWith('image/') ?? false
   const isMediaSupported =
-    fixedMimeType !== undefined && file.length <= maxInlineMediaBytes
+    fixedMimeType !== undefined && file.length <= MAX_INLINE_MEDIA_BYTES
 
   const { url, didFail } = useBlobUrl(
     file,
@@ -211,13 +160,39 @@ export const InlineFile = ({ file }: InlineFileProps) => {
   )
 }
 
+// The height of the loading spinner, held while media waits to be scrolled to
+// so that it starting to load does not move the transcript.
+const placeholderHeight = '40px'
+
+const rejectionMessages: Record<DownloadRejectionReason, string> = {
+  [DownloadRejectionReason.TOO_LARGE]: 'Media too large to show',
+  [DownloadRejectionReason.TOO_MANY_FILES]: 'Too many files to show',
+}
+
 export const InlineMedia = ({ magnetURI, fileKey }: InlineMediaProps) => {
   const fileTransfer = useRoomFileTransferAdapter()
+  const { getUserSettings } = useContext(SettingsContext)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const isVisible = useHasBeenVisible(containerRef)
+
+  const download = useInlineMediaDownload(
+    fileTransfer,
+    { magnetURI, fileKey },
+    { isVisible, isAutoLoadEnabled: getUserSettings().autoLoadMedia }
+  )
 
   return (
-    <InlineMediaView
-      download={useInlineMediaDownload(fileTransfer, { magnetURI, fileKey })}
-    />
+    <Box
+      ref={containerRef}
+      sx={{
+        minHeight:
+          download.state === InlineMediaDownloadState.PENDING
+            ? placeholderHeight
+            : undefined,
+      }}
+    >
+      <InlineMediaView download={download} />
+    </Box>
   )
 }
 
@@ -228,6 +203,28 @@ interface InlineMediaViewProps {
 /** What a message shows for each stage of its media's download. */
 export const InlineMediaView = ({ download }: InlineMediaViewProps) => {
   switch (download.state) {
+    case InlineMediaDownloadState.PENDING:
+      return null
+
+    case InlineMediaDownloadState.NOT_REQUESTED:
+      return (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          {/* Inherits the message bubble's text color, which the theme's
+              primary color does not contrast with. */}
+          <Button
+            variant="outlined"
+            size="small"
+            color="inherit"
+            onClick={download.load}
+          >
+            Load
+          </Button>
+          <Typography sx={{ fontStyle: 'italic' }}>
+            Auto-load media is off
+          </Typography>
+        </Box>
+      )
+
     case InlineMediaDownloadState.LOADING:
       return <CircularProgress variant="indeterminate" color="inherit" />
 
@@ -235,6 +232,13 @@ export const InlineMediaView = ({ download }: InlineMediaViewProps) => {
       return (
         <Typography sx={{ fontStyle: 'italic' }}>
           Media failed to load
+        </Typography>
+      )
+
+    case InlineMediaDownloadState.REJECTED:
+      return (
+        <Typography sx={{ fontStyle: 'italic' }}>
+          {rejectionMessages[download.reason]}
         </Typography>
       )
 

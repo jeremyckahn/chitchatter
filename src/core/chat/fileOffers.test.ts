@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { DownloadRejectionReason } from 'core/adapters/types'
 import {
   applyFileOffer,
   FileHandle,
   FileOffers,
   generateFileKey,
-  getInlineMediaFiles,
   isEveryFileInlineMedia,
   isInlineMediaFile,
+  isMediaFile,
+  planInlineMediaShare,
   isOfferedByAnotherPeer,
   removeFileOffer,
   shouldRescindOffer,
@@ -17,16 +19,22 @@ import {
   FileOfferMetadata,
   isFileKey,
 } from 'core/models/chat'
+import {
+  MAX_INLINE_MEDIA_BYTES,
+  MAX_INLINE_MEDIA_FILES,
+} from 'core/chat/inlineMediaPolicy'
 
 const fileKey = generateFileKey()
 
-const file = (name: string, type: string): FileHandle => ({
+const file = (name: string, type: string, size = 1): FileHandle => ({
   name,
   type,
-  size: 1,
+  size,
 })
 
-describe('isInlineMediaFile', () => {
+const photo = (name: string, size = 1) => file(name, 'image/png', size)
+
+describe('isMediaFile', () => {
   it.each([
     ['image/png', true],
     ['image/svg+xml', false],
@@ -37,8 +45,44 @@ describe('isInlineMediaFile', () => {
     ['application/pdf', false],
     ['text/plain', false],
     ['', false],
-  ])('treats %s as inline media: %s', (type, expected) => {
-    expect(isInlineMediaFile(file('f', type))).toBe(expected)
+  ])('treats %s as media: %s', (type, expected) => {
+    expect(isMediaFile(file('f', type))).toBe(expected)
+  })
+})
+
+describe('isInlineMediaFile', () => {
+  it.each([
+    ['photo.png', 'image/png', true],
+    ['photo.JPG', 'image/jpeg', true],
+    ['clip.ogg', 'audio/ogg', true],
+    // Media the transcript cannot preview: inline, every member would
+    // download it only to be told there is no preview.
+    ['holiday.mp4', 'video/mp4', false],
+    ['song.mp3', 'audio/mpeg', false],
+    ['photo.webp', 'image/webp', false],
+    // A previewable name does not make a non-media file inline
+    ['photo.png', 'application/octet-stream', false],
+    ['poc.svg', 'image/svg+xml', false],
+    ['poc.png', 'image/svg+xml', false],
+  ])('treats %s (%s) as inline media: %s', (name, type, expected) => {
+    expect(isInlineMediaFile(file(name, type))).toBe(expected)
+  })
+})
+
+describe('isEveryFileInlineMedia', () => {
+  it('is true when every file is inline media within the limits', () => {
+    expect(
+      isEveryFileInlineMedia([photo('a.png'), file('b.ogg', 'audio/ogg')])
+    ).toBe(true)
+  })
+
+  it('is false when any file is not', () => {
+    expect(
+      isEveryFileInlineMedia([photo('a.png'), file('b.zip', 'application/zip')])
+    ).toBe(false)
+    expect(
+      isEveryFileInlineMedia([photo('a.png'), file('b.mp4', 'video/mp4')])
+    ).toBe(false)
   })
 
   it('does not treat an SVG as inline media, so it is shared as a download', () => {
@@ -46,22 +90,27 @@ describe('isInlineMediaFile', () => {
       false
     )
   })
-})
 
-describe('isEveryFileInlineMedia', () => {
-  it('is true when every file is inline media', () => {
+  it('is false when the files together are over the byte limit', () => {
     expect(
-      isEveryFileInlineMedia([file('a', 'image/png'), file('b', 'video/mp4')])
+      isEveryFileInlineMedia([photo('a.png', MAX_INLINE_MEDIA_BYTES)])
     ).toBe(true)
-  })
-
-  it('is false when any file is not', () => {
     expect(
       isEveryFileInlineMedia([
-        file('a', 'image/png'),
-        file('b', 'application/zip'),
+        photo('a.png', MAX_INLINE_MEDIA_BYTES),
+        photo('b.png', 1),
       ])
     ).toBe(false)
+  })
+
+  it('is false for more files than the inline limit', () => {
+    const photos = (count: number) =>
+      Array.from({ length: count }, (_, index) => photo(`${index}.png`))
+
+    expect(isEveryFileInlineMedia(photos(MAX_INLINE_MEDIA_FILES))).toBe(true)
+    expect(isEveryFileInlineMedia(photos(MAX_INLINE_MEDIA_FILES + 1))).toBe(
+      false
+    )
   })
 
   it('is false for an empty, null or undefined list', () => {
@@ -71,15 +120,77 @@ describe('isEveryFileInlineMedia', () => {
   })
 })
 
-describe('getInlineMediaFiles', () => {
-  it('keeps only the inline media files', () => {
-    expect(
-      getInlineMediaFiles([
-        file('a', 'image/png'),
-        file('b', 'application/zip'),
-        file('c', 'audio/ogg'),
-      ]).map(({ name }) => name)
-    ).toEqual(['a', 'c'])
+describe('planInlineMediaShare', () => {
+  it('posts the previewable files of a selection inline', () => {
+    const files = [
+      photo('a.png'),
+      file('b.zip', 'application/zip'),
+      file('c.ogg', 'audio/ogg'),
+    ]
+
+    expect(planInlineMediaShare(files)).toEqual({
+      inlineFiles: [files[0], files[2]],
+      rejectedFiles: [],
+      rejection: undefined,
+      unpreviewableFiles: [],
+    })
+  })
+
+  it('lists media it cannot preview, which is only shared as a download', () => {
+    const video = file('holiday.mp4', 'video/mp4', 250 * 1024 * 1024)
+
+    expect(planInlineMediaShare([video])).toEqual({
+      inlineFiles: [],
+      rejectedFiles: [],
+      rejection: undefined,
+      unpreviewableFiles: [video],
+    })
+  })
+
+  it('posts nothing inline when the previewable files together are too large', () => {
+    const files = [
+      photo('a.png', 10_000_000),
+      photo('b.png', 10_000_000),
+      photo('c.png', 10_000_000),
+    ]
+
+    expect(planInlineMediaShare(files)).toEqual({
+      inlineFiles: [],
+      rejectedFiles: files,
+      rejection: DownloadRejectionReason.TOO_LARGE,
+      unpreviewableFiles: [],
+    })
+  })
+
+  it('posts nothing inline when there are too many previewable files', () => {
+    const files = Array.from({ length: MAX_INLINE_MEDIA_FILES + 1 }, (_, i) =>
+      photo(`${i}.png`)
+    )
+
+    expect(planInlineMediaShare(files)).toMatchObject({
+      inlineFiles: [],
+      rejection: DownloadRejectionReason.TOO_MANY_FILES,
+    })
+  })
+
+  it('counts only the previewable files against the limits', () => {
+    const files = [
+      photo('a.png', 1_000),
+      file('big.zip', 'application/zip', 2 * MAX_INLINE_MEDIA_BYTES),
+    ]
+
+    expect(planInlineMediaShare(files).inlineFiles).toEqual([files[0]])
+  })
+
+  it('hands a File[] back to a caller that passed File[]', () => {
+    // No assertion needed at the call site: the generic parameter carries the
+    // caller's own file type through, so a web caller holding real `File`s
+    // does not have to widen the core's structural `FileHandle` back.
+    const files = [photo('a.png'), file('b.pdf', 'application/pdf')]
+    const inline: readonly FileHandle[] =
+      planInlineMediaShare(files).inlineFiles
+
+    expect(inline).toEqual([files[0]])
   })
 })
 
@@ -295,15 +406,5 @@ describe('the offers snapshot type', () => {
     // which is the point: the compiler is the only thing standing between a
     // consumer and the room's own state, so the type has to carry it.
     expect(Object.keys(offers)).toEqual(['peer-1', 'peer-2'])
-  })
-
-  it('hands a File[] back to a caller that passed File[]', () => {
-    // No assertion needed at the call site: the generic parameter carries the
-    // caller's own file type through, so a web caller holding real `File`s
-    // does not have to widen the core's structural `FileHandle` back.
-    const files = [file('a.png', 'image/png'), file('b.pdf', 'application/pdf')]
-    const inline: FileHandle[] = getInlineMediaFiles(files)
-
-    expect(inline).toEqual([files[0]])
   })
 })

@@ -1,9 +1,12 @@
 import type localforage from 'localforage'
 import { v4 as uuid } from 'uuid'
+import type { TorrentOptions } from 'webtorrent'
 
 import {
+  DownloadLimits,
   DownloadOptions,
   DownloadOrigin,
+  DownloadRejectedError,
   FileTransferAdapter,
   IdAdapter,
   LoggerAdapter,
@@ -18,6 +21,11 @@ import { time } from 'core/lib/Time'
 import { getSharedAudio } from 'lib/Audio'
 import type { FileTransfer } from 'secure-file-transfer'
 
+import {
+  assertDownloadWithinLimits,
+  ChunkStoreConstructor,
+  createLimitedChunkStore,
+} from 'adapters/web/limitedChunkStore'
 import { FileTransferService } from 'services/FileTransfer'
 import { notification } from 'services/Notification'
 
@@ -61,7 +69,23 @@ export interface FileTransferSource {
     FileTransfer,
     'offer' | 'download' | 'rescind' | 'rescindAll' | 'isOffering'
   >
+  /** The chunk store a download kept within limits stores its data in. */
+  getChunkStore: () => Promise<ChunkStoreConstructor>
 }
+
+/**
+ * Hands a limited chunk store to WebTorrent.
+ *
+ * `@types/webtorrent` declares the store option as a plain function whose
+ * options hold DOM `File`s. WebTorrent in fact constructs it with `new` and
+ * passes its own torrent files (lib/torrent.js, `new this._store(...)` with
+ * `files: this.files`), which is what {@link ChunkStoreConstructor} describes.
+ * The two declarations do not overlap, so the bridge has to go through
+ * `unknown`; it is sound because the runtime contract is the latter.
+ */
+const toTorrentOptions = (store: ChunkStoreConstructor): TorrentOptions => ({
+  store: store as unknown as TorrentOptions['store'],
+})
 
 interface SharedMagnetRecord {
   /** Torrents this client started with `offer`, keyed by canonical magnet key. */
@@ -140,6 +164,52 @@ export const createWebFileTransfer = (
     return known && fileTransfer.isOffering(known) ? known : magnetURI
   }
 
+  /**
+   * Downloads `magnetURI` unless its files break `limits`, in which case it
+   * rejects with a {@link DownloadRejectedError} once the torrent's metadata
+   * is in, without downloading any content.
+   *
+   * The library waits for the torrent to finish, and a torrent destroyed on
+   * its metadata never does, so its promise is raced against the store's
+   * verdict rather than awaited alone. The losing promise never settles and is
+   * collected with the torrent.
+   */
+  const downloadWithinLimits = async (
+    magnetURI: string,
+    fileKey: string,
+    limits: DownloadLimits,
+    { doSave, onProgress }: Pick<DownloadOptions, 'doSave' | 'onProgress'>
+  ) => {
+    const store = await fileTransferService.getChunkStore()
+
+    let rejectOverLimit: (error: DownloadRejectedError) => void = () => {}
+
+    const overLimit = new Promise<never>((_resolve, reject) => {
+      rejectOverLimit = reject
+    })
+
+    const torrentOpts = toTorrentOptions(
+      createLimitedChunkStore({
+        limits,
+        store,
+        onRejected: error => rejectOverLimit(error),
+      })
+    )
+
+    const files = await Promise.race([
+      fileTransfer.download(magnetURI, fileKey, {
+        doSave,
+        onProgress,
+        torrentOpts,
+      }),
+      overLimit,
+    ])
+
+    assertDownloadWithinLimits(files, limits)
+
+    return files
+  }
+
   const adapter: FileTransferAdapter = {
     offer: async (files: readonly FileHandle[], fileKey: string) => {
       const magnetURI = await fileTransfer.offer(
@@ -156,7 +226,7 @@ export const createWebFileTransfer = (
     download: async (
       magnetURI: string,
       fileKey: string,
-      { origin, doSave, onProgress }: DownloadOptions
+      { origin, doSave, onProgress, limits }: DownloadOptions
     ) => {
       const key = getMagnetKey(magnetURI)
 
@@ -171,6 +241,13 @@ export const createWebFileTransfer = (
 
       if (!rawByKey.has(key)) {
         rawByKey.set(key, magnetURI)
+      }
+
+      if (limits) {
+        return downloadWithinLimits(magnetURI, fileKey, limits, {
+          doSave,
+          onProgress,
+        })
       }
 
       const downloadOpts =

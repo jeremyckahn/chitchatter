@@ -71,6 +71,7 @@ test('updates persisted user settings', async () => {
       playSoundOnNewMessage: true,
       showNotificationOnNewMessage: true,
       showActiveTypingStatus: true,
+      autoLoadMedia: true,
       isEnhancedConnectivityEnabled: true,
       publicKey: mockSerializedPublicKey,
       privateKey: mockSerializedPrivateKey,

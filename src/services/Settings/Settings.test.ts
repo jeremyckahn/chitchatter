@@ -28,6 +28,7 @@ const profileFile = (overrides: Record<string, unknown> = {}) =>
         playSoundOnNewMessage: true,
         showNotificationOnNewMessage: false,
         showActiveTypingStatus: true,
+        autoLoadMedia: true,
         isEnhancedConnectivityEnabled: true,
         selectedSound: 'default',
         publicKey: publicKeyString,
@@ -57,6 +58,24 @@ describe('SettingsService.importSettings', () => {
     await expect(
       settings.importSettings(profileFile({ userId: 'chosen-by-hand' }))
     ).resolves.toMatchObject({ userId: derivedUserId })
+  })
+
+  it('imports a profile exported before media auto-loading could be turned off', async () => {
+    await expect(
+      settings.importSettings(profileFile({ autoLoadMedia: undefined }))
+    ).resolves.toMatchObject({ autoLoadMedia: true })
+  })
+
+  it('keeps the auto-load choice a profile holds', async () => {
+    await expect(
+      settings.importSettings(profileFile({ autoLoadMedia: false }))
+    ).resolves.toMatchObject({ autoLoadMedia: false })
+  })
+
+  it('rejects a profile whose auto-load choice is not a boolean', async () => {
+    await expect(
+      settings.importSettings(profileFile({ autoLoadMedia: 'yes' }))
+    ).rejects.toThrow()
   })
 
   it('rejects a file that is not a profile', async () => {
