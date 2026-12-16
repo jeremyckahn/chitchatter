@@ -2,7 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { useHasBeenVisible } from './useHasBeenVisible'
+import { getScrollParent, useHasBeenVisible } from './useHasBeenVisible'
 
 /**
  * Stands in for the browser's observer, which jsdom lacks: a test reports
@@ -81,6 +81,28 @@ describe('useHasBeenVisible', () => {
     expect(latestObserver().options?.rootMargin).toBe('200px')
   })
 
+  test('measures against the nearest scrolling ancestor', () => {
+    render(
+      <div data-testid="outer" style={{ overflowY: 'auto' }}>
+        <div data-testid="scroller" style={{ overflowY: 'auto' }}>
+          <div style={{ overflowY: 'visible' }}>
+            <Probe />
+          </div>
+        </div>
+      </div>
+    )
+
+    // The margin only extends the root, so the root has to be the transcript
+    // that clips the element, not the viewport.
+    expect(latestObserver().options?.root).toBe(screen.getByTestId('scroller'))
+  })
+
+  test('measures against the viewport when no ancestor scrolls', () => {
+    render(<Probe />)
+
+    expect(latestObserver().options?.root).toBeNull()
+  })
+
   test('stops observing when unmounted', () => {
     const { unmount } = render(<Probe />)
     const observer = latestObserver()
@@ -96,5 +118,21 @@ describe('useHasBeenVisible', () => {
     render(<Probe />)
 
     screen.getByText('visible')
+  })
+})
+
+describe('getScrollParent', () => {
+  test('skips ancestors that do not scroll', () => {
+    render(
+      <div data-testid="scroller" style={{ overflowY: 'scroll' }}>
+        <div style={{ overflow: 'hidden' }}>
+          <span>target</span>
+        </div>
+      </div>
+    )
+
+    expect(getScrollParent(screen.getByText('target'))).toBe(
+      screen.getByTestId('scroller')
+    )
   })
 })
