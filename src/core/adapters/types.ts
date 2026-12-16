@@ -1,4 +1,4 @@
-import { FileHandle } from 'core/chat/fileOffers'
+import type { FileHandle } from 'core/chat/fileOffers'
 
 /**
  * How the core reaches the outside world.
@@ -54,11 +54,60 @@ export interface DownloadedFile {
   ) => void
 }
 
-export interface DownloadOptions {
-  origin: DownloadOrigin
+/** Which of a download's {@link DownloadLimits} it broke. */
+export enum DownloadRejectionReason {
+  TOO_LARGE = 'TOO_LARGE',
+  TOO_MANY_FILES = 'TOO_MANY_FILES',
+}
+
+/**
+ * The most a download may hold. `maxBytes` counts the decrypted size of every
+ * file together, so it means the same thing as the size of the files the
+ * sender picked.
+ */
+export interface DownloadLimits {
+  readonly maxBytes: number
+  readonly maxFiles: number
+}
+
+/**
+ * Thrown by {@link FileTransferAdapter.download} when a torrent breaks the
+ * limits it was asked to keep. An adapter that can see the torrent's size
+ * before any of its content (WebTorrent can, from its metadata) must refuse it
+ * then, rather than after downloading it.
+ */
+export class DownloadRejectedError extends Error {
+  override readonly name = 'DownloadRejectedError'
+
+  constructor(
+    readonly reason: DownloadRejectionReason,
+    readonly totalBytes: number,
+    readonly fileCount: number
+  ) {
+    super(
+      `Download rejected (${reason}): ${fileCount} file(s), ${totalBytes} bytes`
+    )
+  }
+}
+
+interface BaseDownloadOptions {
   doSave?: boolean
   onProgress?: (progress: number) => void
 }
+
+/**
+ * Options for {@link FileTransferAdapter.download}.
+ *
+ * Inline media downloads without the user asking, on every member's device, so
+ * the type makes limits mandatory for it: a download of inline media without
+ * them does not compile. A file offer is downloaded only when the user clicks,
+ * so it may go without.
+ */
+export type DownloadOptions = BaseDownloadOptions &
+  (
+    | { origin: DownloadOrigin.INLINE_MEDIA; limits: DownloadLimits }
+    | { origin: DownloadOrigin.FILE_OFFER; limits?: DownloadLimits }
+  )
 
 /**
  * Encrypted file transfer. The web app backs this with WebTorrent via
@@ -78,6 +127,9 @@ export interface FileTransferAdapter {
    * for this torrent yet. Keeping the first origin recorded lets the core tell
    * whether a torrent entered this client through a file offer or an
    * inline-media entry.
+   *
+   * With `options.limits`, rejects with a {@link DownloadRejectedError} if the
+   * files break them, without downloading their content.
    */
   download: (
     magnetURI: string,

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { DownloadOrigin } from 'core/adapters/types'
+import { inlineMediaDownloadLimits } from 'core/chat/inlineMediaPolicy'
 import { UserMetadata } from 'core/chat/protocol'
 import { messageCharacterSizeLimit } from 'core/config/messaging'
 import { encryption } from 'core/crypto/Encryption'
@@ -644,6 +645,7 @@ describe('ChatRoom', () => {
 
         await alice.fileTransfer.download(original, peerFileKey, {
           origin: DownloadOrigin.INLINE_MEDIA,
+          limits: inlineMediaDownloadLimits,
         })
 
         await bob.chatRoom.sendMessage('evicts first spelling')
@@ -1298,6 +1300,7 @@ describe('ChatRoom', () => {
 
         await alice.fileTransfer.download(offerMagnet, peerFileKey, {
           origin: DownloadOrigin.INLINE_MEDIA,
+          limits: inlineMediaDownloadLimits,
         })
 
         // Even if the entry scrolls out after Bob is no longer listed as offering
@@ -1464,6 +1467,7 @@ describe('ChatRoom', () => {
 
           await alice.fileTransfer.download(magnetFor('peer-1'), peerFileKey, {
             origin: DownloadOrigin.INLINE_MEDIA,
+            limits: inlineMediaDownloadLimits,
           })
 
           expect(alice.chatRoom.getMessageLog()).toHaveLength(1)

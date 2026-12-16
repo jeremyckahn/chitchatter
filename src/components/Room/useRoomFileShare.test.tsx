@@ -81,14 +81,19 @@ const createWrapper = () => {
 
 const renderFileShare = (chatRoom: ChatRoom) => {
   const { Wrapper, showAlert } = createWrapper()
+  const onInlineMediaUpload = vi.fn()
 
   const { result } = renderHook(
-    () => useRoomFileShare({ chatRoom, onInlineMediaUpload: vi.fn() }),
+    () => useRoomFileShare({ chatRoom, onInlineMediaUpload }),
     { wrapper: Wrapper }
   )
 
-  return { result, showAlert }
+  return { result, showAlert, onInlineMediaUpload }
 }
+
+/** See `fileListStub` for why this assertion is sound. */
+const asFileList = (files: { name: string; type: string; size: number }[]) =>
+  files as unknown as FileList
 
 // A `FileList` cannot be constructed — it only ever comes from an `<input>` or
 // a drag — and the hook uses it as an iterable of `name`/`type`/`size`, which
@@ -196,5 +201,74 @@ describe('useRoomFileShare', () => {
     // disagree with it about whether a share exists.
     await waitFor(() => expect(result.current.isSharingFile).toBe(false))
     expect(chatRoom.getSelfFileOfferMagnetUri()).toBeNull()
+  })
+
+  describe('inline media', () => {
+    test('posts previewable media inline and confirms the share', async () => {
+      const { chatRoom } = createRoom()
+      const { result, showAlert, onInlineMediaUpload } =
+        renderFileShare(chatRoom)
+      const photo = { name: 'photo.png', type: 'image/png', size: 1_000 }
+
+      await act(async () => {
+        await result.current.handleFileShareStart(
+          asFileList([
+            photo,
+            { name: 'doc.pdf', type: 'application/pdf', size: 10 },
+          ])
+        )
+      })
+
+      expect(onInlineMediaUpload).toHaveBeenCalledWith([photo])
+      expect(showAlert).toHaveBeenLastCalledWith('Encryption complete', {
+        severity: 'success',
+      })
+    })
+
+    // Regression: a video was posted inline, so every member downloaded it in
+    // full, whatever its size, only to be shown no preview.
+    test('shares a video as a download only, and says so', async () => {
+      const { chatRoom, fileTransfer } = createRoom()
+      const { result, showAlert, onInlineMediaUpload } =
+        renderFileShare(chatRoom)
+
+      await act(async () => {
+        await result.current.handleFileShareStart(
+          asFileList([
+            { name: 'holiday.mp4', type: 'video/mp4', size: 250_000_000 },
+          ])
+        )
+      })
+
+      expect(fileTransfer.offer).toHaveBeenCalled()
+      expect(onInlineMediaUpload).not.toHaveBeenCalled()
+      expect(showAlert).toHaveBeenLastCalledWith(
+        "holiday.mp4 can't be shown in the chat, so it's shared as a download instead.",
+        { severity: 'info' }
+      )
+    })
+
+    test('shares photos too large together as a download only, and says so', async () => {
+      const { chatRoom } = createRoom()
+      const { result, showAlert, onInlineMediaUpload } =
+        renderFileShare(chatRoom)
+      const photo = (name: string) => ({
+        name,
+        type: 'image/png',
+        size: 10_000_000,
+      })
+
+      await act(async () => {
+        await result.current.handleFileShareStart(
+          asFileList([photo('a.png'), photo('b.png'), photo('c.png')])
+        )
+      })
+
+      expect(onInlineMediaUpload).not.toHaveBeenCalled()
+      expect(showAlert).toHaveBeenLastCalledWith(
+        "These files are too large to show in the chat, so they're shared as a download instead.",
+        { severity: 'info' }
+      )
+    })
   })
 })

@@ -1,3 +1,9 @@
+import { DownloadRejectionReason } from 'core/adapters/types'
+import {
+  getDownloadLimitViolation,
+  getInlineMediaMimeType,
+  inlineMediaDownloadLimits,
+} from 'core/chat/inlineMediaPolicy'
 import { isSameMagnetUri } from 'core/chat/magnetUri'
 import { generateRandomBase64Url } from 'core/crypto/random'
 import { FILE_KEY_BYTE_LENGTH, FileOfferMetadata } from 'core/models/chat'
@@ -25,41 +31,113 @@ export interface FileHandle {
 export const generateFileKey = (): string =>
   generateRandomBase64Url(FILE_KEY_BYTE_LENGTH)
 
-const inlineMediaTypes = ['image', 'audio', 'video']
+const mediaTypes = ['image', 'audio', 'video']
 
 /**
- * Formats that sit under an inline media type but can carry script. A host that
+ * Formats that sit under a media type but can carry script. A host that
  * renders them from its own origin lets a peer run code there, so they are
  * always shared as plain downloads. These are Web platform MIME types, so they
  * are not modelled as an enum.
  */
 const activeContentTypes = ['image/svg+xml']
 
-/** Whether a file can be rendered inline in the transcript rather than downloaded. */
-export const isInlineMediaFile = ({ type }: FileHandle) => {
+/**
+ * Whether a file is an image, audio or video by its MIME type, whether or not
+ * it can be previewed. Active content such as SVG never counts.
+ */
+export const isMediaFile = ({ type }: FileHandle) => {
   // Drop any parameters ("; charset=...") so they cannot dodge the denylist
   const [mimeType = ''] = type.split(';')
   const bareMimeType = mimeType.trim().toLowerCase()
   const [topLevelType = ''] = bareMimeType.split('/')
 
   return (
-    inlineMediaTypes.includes(topLevelType) &&
+    mediaTypes.includes(topLevelType) &&
     !activeContentTypes.includes(bareMimeType)
   )
 }
 
-export const isEveryFileInlineMedia = (
-  files: readonly FileHandle[] | null | undefined
-) => Boolean(files && files.length > 0 && files.every(isInlineMediaFile))
+/**
+ * Whether a file can be rendered inline in the transcript rather than
+ * downloaded: media whose extension the transcript can preview. Video and
+ * formats such as MP3 or WebP cannot, so posting them inline would only make
+ * every member download something they are then shown no preview of.
+ */
+export const isInlineMediaFile = (file: FileHandle) =>
+  isMediaFile(file) && getInlineMediaMimeType(file.name) !== undefined
 
 /**
- * Generic over the file type so that a caller holding real DOM `File`s gets
- * `File[]` back rather than the structural `FileHandle[]`, which it would
- * otherwise have to assert its way out of.
+ * How a selection of files is shared, as far as inline media goes. Generic over
+ * the file type so that a caller holding real DOM `File`s gets `File`s back.
  */
-export const getInlineMediaFiles = <T extends FileHandle>(
+export interface InlineMediaSharePlan<T extends FileHandle> {
+  /**
+   * The files to post into the transcript as one inline share. Empty when none
+   * can be previewed, or when together they break the inline limits.
+   */
+  inlineFiles: readonly T[]
+  /** Previewable files that were not posted inline because of `rejection`. */
+  rejectedFiles: readonly T[]
+  /** Which inline limit the previewable files broke together, if any. */
+  rejection: DownloadRejectionReason | undefined
+  /** Media files whose format cannot be previewed, so are only downloadable. */
+  unpreviewableFiles: readonly T[]
+}
+
+/**
+ * Decides which files of a selection go into the transcript as inline media.
+ *
+ * Every file is still offered for download; this only picks the inline share.
+ * The previewable files of a selection go together or not at all: if together
+ * they break {@link inlineMediaDownloadLimits}, none is posted inline, so the
+ * receiver never has to refuse a share an honest sender made.
+ */
+export const planInlineMediaShare = <T extends FileHandle>(
   files: readonly T[]
-): T[] => files.filter(isInlineMediaFile)
+): InlineMediaSharePlan<T> => {
+  const previewableFiles = files.filter(isInlineMediaFile)
+  const unpreviewableFiles = files.filter(
+    file => isMediaFile(file) && !isInlineMediaFile(file)
+  )
+  const rejection =
+    previewableFiles.length > 0
+      ? getDownloadLimitViolation(
+          previewableFiles.map(({ size }) => size),
+          inlineMediaDownloadLimits
+        )
+      : undefined
+
+  return rejection
+    ? {
+        inlineFiles: [],
+        rejectedFiles: previewableFiles,
+        rejection,
+        unpreviewableFiles,
+      }
+    : {
+        inlineFiles: previewableFiles,
+        rejectedFiles: [],
+        rejection: undefined,
+        unpreviewableFiles,
+      }
+}
+
+/**
+ * Whether `files`, all of them, may be posted as one inline share: every file
+ * can be previewed and together they keep within the inline limits.
+ */
+export const isEveryFileInlineMedia = (
+  files: readonly FileHandle[] | null | undefined
+) =>
+  Boolean(
+    files &&
+      files.length > 0 &&
+      files.every(isInlineMediaFile) &&
+      getDownloadLimitViolation(
+        files.map(({ size }) => size),
+        inlineMediaDownloadLimits
+      ) === undefined
+  )
 
 /**
  * Who is offering what, keyed by peer id.

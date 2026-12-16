@@ -42,6 +42,7 @@ export const Settings = ({ userId }: SettingsProps) => {
     playSoundOnNewMessage,
     showNotificationOnNewMessage,
     showActiveTypingStatus,
+    autoLoadMedia,
     isEnhancedConnectivityEnabled,
   } = getUserSettings()
 
@@ -82,6 +83,13 @@ export const Settings = ({ userId }: SettingsProps) => {
     newShowActiveTypingStatus: boolean
   ) => {
     updateUserSettings({ showActiveTypingStatus: newShowActiveTypingStatus })
+  }
+
+  const handleAutoLoadMediaChange = (
+    _event: ChangeEvent,
+    newAutoLoadMedia: boolean
+  ) => {
+    updateUserSettings({ autoLoadMedia: newAutoLoadMedia })
   }
 
   const handleIsEnhancedConnectivityEnabledChange = (
@@ -195,6 +203,23 @@ export const Settings = ({ userId }: SettingsProps) => {
         </FormGroup>
         <Typography variant="subtitle2">
           Disabling this will also hide your active typing status from others.
+        </Typography>
+      </Paper>
+      <Paper elevation={3} sx={{ p: 2, mb: 2 }}>
+        <FormGroup>
+          <FormControlLabel
+            control={
+              <Switch
+                checked={autoLoadMedia}
+                onChange={handleAutoLoadMediaChange}
+              />
+            }
+            label="Auto-load media"
+          />
+        </FormGroup>
+        <Typography variant="subtitle2">
+          Automatically download photos and audio that people share in rooms.
+          When off, select Load to download each one.
         </Typography>
       </Paper>
       <Divider sx={{ my: 2 }} />

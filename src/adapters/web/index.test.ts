@@ -1,9 +1,40 @@
+import { EventEmitter } from 'events'
+
 import { describe, expect, it, vi } from 'vitest'
+import { encryptedSize } from 'wormhole-crypto'
 
 import { createWebFileTransfer, FileTransferSource } from 'adapters/web'
-import { DownloadOrigin } from 'core/adapters/types'
+import {
+  ChunkStore,
+  ChunkStoreConstructor,
+} from 'adapters/web/limitedChunkStore'
+import {
+  DownloadOrigin,
+  DownloadRejectedError,
+  DownloadRejectionReason,
+} from 'core/adapters/types'
+import {
+  inlineMediaDownloadLimits,
+  MAX_INLINE_MEDIA_BYTES,
+} from 'core/chat/inlineMediaPolicy'
 
 const files = [{ name: 'doc.pdf', type: 'application/pdf', size: 10 }]
+
+/** A chunk store that holds nothing, for downloads that never reach one. */
+class NullChunkStore implements ChunkStore {
+  constructor(readonly chunkLength: number) {}
+
+  put: ChunkStore['put'] = () => {}
+
+  get: ChunkStore['get'] = () => {}
+
+  close: ChunkStore['close'] = () => {}
+
+  destroy: ChunkStore['destroy'] = () => {}
+}
+
+const getNullChunkStore = async (): Promise<ChunkStoreConstructor> =>
+  NullChunkStore
 
 /**
  * A stand-in for the WebTorrent-backed library that behaves like it where the
@@ -36,6 +67,7 @@ const createSource = () => {
       }),
       isOffering: vi.fn((magnetURI: string) => torrents.has(magnetURI)),
     },
+    getChunkStore: getNullChunkStore,
   }
 
   /** What the library does on `download`: seeds it without `offer`. */
@@ -274,6 +306,7 @@ describe('createWebFileTransfer', () => {
           }),
           isOffering: vi.fn((uri: string) => torrents.has(uri)),
         },
+        getChunkStore: getNullChunkStore,
       }
       const adapter = createWebFileTransfer(source)
 
@@ -330,6 +363,7 @@ describe('createWebFileTransfer', () => {
       })
       await adapter.download('magnet:media', 'key-2', {
         origin: DownloadOrigin.INLINE_MEDIA,
+        limits: inlineMediaDownloadLimits,
       })
 
       expect(adapter.getDownloadOrigin('magnet:offer')).toBe(
@@ -348,7 +382,12 @@ describe('createWebFileTransfer', () => {
       expect(source.fileTransfer.download).toHaveBeenNthCalledWith(
         2,
         'magnet:media',
-        'key-2'
+        'key-2',
+        {
+          doSave: undefined,
+          onProgress: undefined,
+          torrentOpts: { store: expect.any(Function) },
+        }
       )
     })
 
@@ -361,6 +400,7 @@ describe('createWebFileTransfer', () => {
       })
       await adapter.download('magnet:file', 'key-1', {
         origin: DownloadOrigin.INLINE_MEDIA,
+        limits: inlineMediaDownloadLimits,
       })
 
       expect(adapter.getDownloadOrigin('magnet:file')).toBe(
@@ -392,6 +432,7 @@ describe('createWebFileTransfer', () => {
 
       await adapter.download('magnet:img', 'good-key', {
         origin: DownloadOrigin.INLINE_MEDIA,
+        limits: inlineMediaDownloadLimits,
       })
 
       vi.mocked(source.fileTransfer.download).mockRejectedValueOnce(
@@ -401,6 +442,7 @@ describe('createWebFileTransfer', () => {
       await expect(
         adapter.download('magnet:img', 'bad-key', {
           origin: DownloadOrigin.INLINE_MEDIA,
+          limits: inlineMediaDownloadLimits,
         })
       ).rejects.toThrow('wrong password')
 
@@ -417,6 +459,7 @@ describe('createWebFileTransfer', () => {
 
       await directMessageRoom.download('magnet:dm-img', 'key-1', {
         origin: DownloadOrigin.INLINE_MEDIA,
+        limits: inlineMediaDownloadLimits,
       })
 
       expect(groupRoom.getDownloadOrigin('magnet:dm-img')).toBe(
@@ -460,6 +503,7 @@ describe('createWebFileTransfer', () => {
       })
       await adapter.download(alternateUri, 'key-1', {
         origin: DownloadOrigin.INLINE_MEDIA,
+        limits: inlineMediaDownloadLimits,
       })
 
       expect(adapter.getDownloadOrigin(downloadedUri)).toBe(
@@ -479,12 +523,83 @@ describe('createWebFileTransfer', () => {
       })
       await adapter.download('magnet:two', 'key-2', {
         origin: DownloadOrigin.INLINE_MEDIA,
+        limits: inlineMediaDownloadLimits,
       })
 
       await adapter.rescindAll()
 
       expect(adapter.getDownloadOrigin('magnet:one')).toBeUndefined()
       expect(adapter.getDownloadOrigin('magnet:two')).toBeUndefined()
+    })
+  })
+
+  describe('download limits', () => {
+    /**
+     * Makes the library stand-in do what WebTorrent does with a torrent of
+     * these files once their metadata arrives: build the store it was handed,
+     * emit `metadata`, then (as the library does) wait for a `done` that a
+     * destroyed torrent never reaches.
+     */
+    const receiveMetadata = (
+      source: FileTransferSource,
+      plaintextSizes: number[]
+    ) => {
+      const torrent = Object.assign(new EventEmitter(), { destroy: vi.fn() })
+
+      vi.mocked(source.fileTransfer.download).mockImplementationOnce(
+        (_magnetURI, _password, downloadOpts) => {
+          // The adapter bridges its store constructor into the mistyped
+          // `TorrentOptions['store']` (see `toTorrentOptions`); this undoes
+          // that bridge to construct it the way WebTorrent does, with `new`.
+          const Store = downloadOpts?.torrentOpts
+            ?.store as unknown as ChunkStoreConstructor
+          const torrentFiles = plaintextSizes.map(size => ({
+            length: encryptedSize(size),
+          }))
+
+          new Store(16 * 1024, {
+            length: torrentFiles.reduce((sum, { length }) => sum + length, 0),
+            files: torrentFiles,
+            torrent,
+          })
+          torrent.emit('metadata')
+
+          return new Promise(() => {})
+        }
+      )
+
+      return torrent
+    }
+
+    it('rejects inline media over the limit once its metadata arrives', async () => {
+      const { source } = createSource()
+      const adapter = createWebFileTransfer(source)
+      const torrent = receiveMetadata(source, [MAX_INLINE_MEDIA_BYTES + 1])
+
+      const download = adapter.download('magnet:big', 'key', {
+        origin: DownloadOrigin.INLINE_MEDIA,
+        limits: inlineMediaDownloadLimits,
+      })
+
+      await expect(download).rejects.toBeInstanceOf(DownloadRejectedError)
+      await expect(download).rejects.toMatchObject({
+        reason: DownloadRejectionReason.TOO_LARGE,
+      })
+      expect(torrent.destroy).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves a download without limits to the library as before', async () => {
+      const { source } = createSource()
+      const adapter = createWebFileTransfer(source)
+
+      await adapter.download('magnet:file', 'key', {
+        origin: DownloadOrigin.FILE_OFFER,
+      })
+
+      expect(source.fileTransfer.download).toHaveBeenCalledWith(
+        'magnet:file',
+        'key'
+      )
     })
   })
 })

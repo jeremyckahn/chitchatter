@@ -16,6 +16,7 @@ export const userSettingsContextStubFactory = (
       playSoundOnNewMessage: true,
       showNotificationOnNewMessage: true,
       showActiveTypingStatus: true,
+      autoLoadMedia: true,
       isEnhancedConnectivityEnabled: true,
       publicKey: encryption.cryptoKeyStub,
       privateKey: encryption.cryptoKeyStub,

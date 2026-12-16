@@ -58,6 +58,7 @@ e2e/
 │   ├── file-offer-replay.test.ts # Replayed file offers cannot destroy shared files
 │   ├── forged-transcript.test.ts # A hostile first peer's history cannot make a newcomer contact its server
 │   ├── home.test.ts             # Home page tests
+│   ├── inline-media-limits.test.ts # A newcomer refuses inline media over the limit without downloading it
 │   ├── peer-list-download-seeding.test.ts # A peer-list download stops seeding on withdrawal and on leaving
 │   ├── private-room.test.ts     # Room passwords gate peers; old, shared and unreadable room links
 │   ├── room.test.ts             # Room functionality tests
