@@ -20,6 +20,7 @@ import {
 import { usePeerAction } from 'hooks/usePeerAction'
 
 import { createPeerAudio, releasePeerAudio } from './peerAudio'
+import { parseScreenShareState } from './peerMediaState'
 import {
   useSendToListedPeers,
   useStreamToListedPeers,
@@ -53,6 +54,7 @@ export function useRoomScreenShare({ peerRoom }: UseRoomScreenShareConfig) {
     namespace: ActionNamespace.GROUP,
     peerAction: PeerAction.SCREEN_SHARE,
     peerRoom,
+    parse: parseScreenShareState,
     onReceive: (screenState, { peerId }: MessageContext) => {
       updatePeer(peerId, { screenShareState: screenState })
 

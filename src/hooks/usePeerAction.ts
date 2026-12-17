@@ -9,14 +9,24 @@ import {
   MessageContext,
 } from 'core/transport/types'
 
-export const usePeerAction = <T extends DataPayload>({
+/**
+ * Sends and receives one peer action.
+ *
+ * What a peer sends arrives as `unknown`: `parse` has to turn it into a `T`,
+ * or return `null` to have the frame dropped, before `onReceive` sees it. The
+ * parser is required so that no consumer can skip the check. `T` excludes
+ * `null`, which is what a parser returns for a frame it rejects.
+ */
+export const usePeerAction = <T extends NonNullable<DataPayload>>({
   peerRoom,
   peerAction,
+  parse,
   onReceive,
   namespace,
 }: {
   peerRoom: PeerTransport
   peerAction: PeerAction
+  parse: (data: unknown) => T | null
   onReceive: (data: T, context: MessageContext) => void | Promise<void>
   namespace: ActionNamespace
 }): [ActionSender<T>, ActionProgress] => {
@@ -25,12 +35,24 @@ export const usePeerAction = <T extends DataPayload>({
   )
 
   useEffect(() => {
-    connectReceiver(onReceive)
+    connectReceiver((payload, context) => {
+      const data = parse(payload)
+
+      if (data === null) {
+        console.warn(
+          `Ignored a malformed ${peerAction} from peer ${context.peerId}`
+        )
+
+        return
+      }
+
+      return onReceive(data, context)
+    })
 
     return () => {
       disconnectReceiver()
     }
-  }, [disconnectReceiver, onReceive, connectReceiver])
+  }, [disconnectReceiver, onReceive, connectReceiver, parse, peerAction])
 
   return [sender, progress]
 }

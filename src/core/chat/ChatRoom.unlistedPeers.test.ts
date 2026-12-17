@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ChatRoomEvent } from 'core/chat/events'
 import { generateIdentityChallenge } from 'core/chat/identity'
+import { parseUnsentMessage } from 'core/chat/messageValidation'
 import { encryption } from 'core/crypto/Encryption'
 import { PeerAction } from 'core/models/network'
 import {
@@ -682,7 +683,11 @@ describe('ChatRoom', () => {
         ActionNamespace.DIRECT_MESSAGE
       )
 
-      onDirectMessage(message => {
+      onDirectMessage(payload => {
+        const message = parseUnsentMessage(payload)
+
+        if (!message) throw new TypeError('Alice sent a malformed message')
+
         received.push(message)
       })
 

@@ -64,8 +64,16 @@ export type ActionSender<T extends DataPayload> = (
  */
 export type MessageContext = Pick<TrysteroMessageContext, 'peerId'>
 
-export type ActionReceiver<T extends DataPayload> = (
-  callback: (data: T, context: MessageContext) => unknown
+/**
+ * Connects a callback to what peers send on an action.
+ *
+ * The data is `unknown`, whatever the action's sender is typed as: a peer runs
+ * whatever client it likes, so a frame is only ever what its sender chose to
+ * put on the wire. A receiver has to narrow it with a validator before using
+ * it, and typing it any narrower would let the compiler wave that check off.
+ */
+export type ActionReceiver = (
+  callback: (data: unknown, context: MessageContext) => unknown
 ) => void
 
 export type ActionProgress = (fn: ActionProgressHandler) => void
@@ -79,7 +87,7 @@ export type ActionProgress = (fn: ActionProgressHandler) => void
  */
 export type PeerRoomAction<T extends DataPayload> = [
   ActionSender<T>,
-  ActionReceiver<T>,
+  ActionReceiver,
   ActionProgress,
   () => void,
 ]

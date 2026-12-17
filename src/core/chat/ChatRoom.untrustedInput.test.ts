@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { DownloadOrigin } from 'core/adapters/types'
+import { ChatRoomEvent } from 'core/chat/events'
 import { inlineMediaDownloadLimits } from 'core/chat/inlineMediaPolicy'
 import { UserMetadata } from 'core/chat/protocol'
 import { messageCharacterSizeLimit } from 'core/config/messaging'
@@ -917,6 +918,67 @@ describe('ChatRoom', () => {
         expect(alice.chatRoom.getMessageLog()).toMatchObject([
           { id: 'photo', magnetURI: webTorrentDefaultMagnetUri },
         ])
+      })
+    })
+
+    describe('a typing status', () => {
+      /** Alice's record of Mallory, once Mallory has announced herself. */
+      const setUp = async () => {
+        const alice = createVictim()
+        const mallory = createHostilePeer()
+        const typingEvents: boolean[] = []
+
+        await alice.chatRoom.join()
+        await mallory.announce()
+        await settle()
+
+        alice.chatRoom.on(
+          ChatRoomEvent.TYPING_STATUS_CHANGE,
+          ({ isTyping }) => {
+            typingEvents.push(isTyping)
+          }
+        )
+
+        const malloryAsSeenByAlice = () =>
+          alice.chatRoom.getPeers().find(({ peerId }) => peerId === 'peer-9')
+
+        expect(malloryAsSeenByAlice()).toBeDefined()
+
+        return { alice, mallory, typingEvents, malloryAsSeenByAlice }
+      }
+
+      it('is applied when it is well formed', async () => {
+        const { mallory, typingEvents, malloryAsSeenByAlice } = await setUp()
+
+        await mallory.send(PeerAction.TYPING_STATUS_CHANGE, { isTyping: true })
+        await settle()
+
+        expect(typingEvents).toEqual([true])
+        expect(malloryAsSeenByAlice()?.isTypingGroupMessage).toBe(true)
+      })
+
+      it.each<[string, unknown]>([
+        ['null', null],
+        ['a bare string', 'typing'],
+        ['missing its flag', {}],
+        ['a string flag', { isTyping: 'yes' }],
+        ['a numeric flag', { isTyping: 0 }],
+      ])('is dropped when it is %s', async (_label, payload) => {
+        // A `null` used to throw while being destructured, and anything but a
+        // boolean was emitted as-is on an event that promises a boolean.
+        const { alice, mallory, typingEvents, malloryAsSeenByAlice } =
+          await setUp()
+
+        await expect(
+          mallory.send(PeerAction.TYPING_STATUS_CHANGE, payload)
+        ).resolves.toBeUndefined()
+        await settle()
+
+        expect(typingEvents).toEqual([])
+        expect(malloryAsSeenByAlice()?.isTypingGroupMessage).toBe(false)
+        expect(alice.adapters.logger.warn).toHaveBeenCalledWith(
+          'Ignored a malformed typing status from peer peer-9'
+        )
       })
     })
 

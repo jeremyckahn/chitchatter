@@ -10,6 +10,12 @@ import { routes } from 'config/routes'
 
 interface Props {
   children?: ReactNode
+  /**
+   * Shown in place of `children` once they throw. Without one, the error
+   * itself is shown with a way back to the home page, which suits a boundary
+   * around a whole screen but not one around a single item in a list.
+   */
+  fallback?: ReactNode
 }
 
 interface State {
@@ -33,6 +39,10 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   public override render() {
+    if (this.state.error && this.props.fallback !== undefined) {
+      return this.props.fallback
+    }
+
     if (this.state.error && this.state.showError) {
       const { name, message, stack } = this.state.error
 

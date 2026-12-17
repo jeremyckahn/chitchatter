@@ -30,7 +30,12 @@ import {
 } from 'core/models/chat'
 import { userSettingsContextStubFactory } from 'test-utils/stubs/settingsContext'
 
-import { Message, MessageProps } from './Message'
+import {
+  Message,
+  MessageProps,
+  unrenderableMessageNotice,
+  unrenderableMessageText,
+} from './Message'
 import {
   unverifiedAuthorLabel,
   verifyingAuthorLabel,
@@ -639,6 +644,88 @@ describe('Message', () => {
         await unverified.leave()
         await bob.leave()
       }
+    })
+  })
+
+  describe('a message that fails to render', () => {
+    // React, jsdom and the boundaries all report what they catch, which is
+    // expected here and would only bury the test output.
+    const silenceCaughtError = (event: ErrorEvent) => {
+      event.preventDefault()
+    }
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      window.addEventListener('error', silenceCaughtError)
+    })
+
+    afterEach(() => {
+      window.removeEventListener('error', silenceCaughtError)
+      vi.restoreAllMocks()
+    })
+
+    /**
+     * The message from the original report: a peer that skips validation can
+     * put a number where the text goes, and the YouTube link check called
+     * `trim()` on it. Validation in the core now drops such a message, so the
+     * type is defeated here to stand in for whatever slips through next.
+     */
+    const messageWithNumericText: ReceivedMessage = {
+      ...mockReceivedMessage,
+      authorId: 'peer-user',
+      // Sound only as a stand-in for malformed peer data: the shape the type
+      // forbids is the point of the test.
+      text: 1 as unknown as string,
+    }
+
+    test('shows a placeholder in its bubble, keeping its author', () => {
+      render(
+        <MockMessage
+          message={messageWithNumericText}
+          userId={mockUserId}
+          showAuthor={true}
+        />
+      )
+
+      screen.getByText(unrenderableMessageText)
+      screen.getByText(funAnimalName('peer-user'))
+      expect(screen.queryByText(unrenderableMessageNotice)).toBeNull()
+    })
+
+    test('is replaced whole when its frame throws as well', () => {
+      // `Intl.DateTimeFormat` throws a `RangeError` for `NaN`, and the time
+      // tooltip is part of the frame rather than the content.
+      render(
+        <MockMessage
+          message={{ ...mockReceivedMessage, timeSent: Number.NaN }}
+          userId={mockUserId}
+          showAuthor={true}
+        />
+      )
+
+      screen.getByText(unrenderableMessageNotice)
+      expect(screen.queryByText(funAnimalName(mockUserId))).toBeNull()
+      expect(screen.queryByText(mockReceivedMessage.text)).toBeNull()
+    })
+
+    test('leaves the messages around it alone', () => {
+      render(
+        <SettingsContext.Provider value={userSettingsStub}>
+          <Message
+            message={messageWithNumericText}
+            userId={mockUserId}
+            showAuthor={false}
+          />
+          <Message
+            message={{ ...mockReceivedMessage, id: 'def456' }}
+            userId={mockUserId}
+            showAuthor={false}
+          />
+        </SettingsContext.Provider>
+      )
+
+      screen.getByText(unrenderableMessageText)
+      screen.getByText(mockReceivedMessage.text)
     })
   })
 })

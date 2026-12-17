@@ -304,7 +304,7 @@ export class TrysteroTransport implements PeerTransport {
       shared.stopProgress = actionObj.onReceiveProgress(fn)
     }
 
-    type ActionParameters = [T, MessageContext]
+    type ActionParameters = [unknown, MessageContext]
 
     // Each caller gets its own handle on the shared dispatcher. One namespace
     // can carry several rooms — a host keeps a direct-message room per peer —
@@ -313,7 +313,7 @@ export class TrysteroTransport implements PeerTransport {
     let handler: ((event: CustomEventInit<ActionParameters>) => void) | null =
       null
 
-    const connectReceiver: ActionReceiver<T> = callback => {
+    const connectReceiver: ActionReceiver = callback => {
       handler = (event: CustomEventInit<ActionParameters>) => {
         const { detail: receiverArguments } = event
 

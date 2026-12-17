@@ -19,6 +19,7 @@ import {
 import { usePeerAction } from 'hooks/usePeerAction'
 
 import { createPeerAudio, releasePeerAudio } from './peerAudio'
+import { parsePeerAudioChannelState } from './peerMediaState'
 import {
   useSendToListedPeers,
   useStreamToListedPeers,
@@ -59,6 +60,7 @@ export function useRoomAudio({ peerRoom }: UseRoomAudioConfig) {
       namespace: ActionNamespace.GROUP,
       peerAction: PeerAction.AUDIO_CHANGE,
       peerRoom,
+      parse: parsePeerAudioChannelState,
       onReceive: (peerAudioChannelState, { peerId }: MessageContext) => {
         const microphoneAudioChannel =
           peerAudioChannelState[AudioChannelName.MICROPHONE]

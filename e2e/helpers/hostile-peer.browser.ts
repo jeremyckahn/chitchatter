@@ -12,6 +12,11 @@
 import { trackerUrls } from 'config/trackerUrls'
 import { deriveUserIdFromKey } from 'core/chat/identity'
 import { signMessage, UnsignedEntry } from 'core/chat/messageSignature'
+import {
+  parseTranscript,
+  parseUnsentMessage,
+  parseUserMetadata,
+} from 'core/chat/messageValidation'
 import { MessageTranscript, UserMetadata } from 'core/chat/protocol'
 import { encryption } from 'core/crypto/Encryption'
 import { isRecord } from 'core/lib/type-guards'
@@ -278,8 +283,12 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     sendTone(peerId)
   })
 
-  onMetadata(data => {
-    overheard.push(data)
+  // What the app sends is narrowed with the app's own parsers, as it narrows
+  // what it receives: a frame they reject is left out.
+  onMetadata(payload => {
+    const metadata = parseUserMetadata(payload)
+
+    if (metadata) overheard.push(metadata)
   })
 
   const announce = async (metadata: UserMetadata) => {
@@ -296,15 +305,28 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
       inlineMediaFiles.push(toFileReference(data))
   })
 
-  onMessage(({ text }) => {
+  onMessage(payload => {
+    const message = parseUnsentMessage(payload)
+
+    if (!message) return
+
+    const { text } = message
+
     received.messages.push(text)
     received.chatInOrder.push(`message:${text}`)
   })
 
   // Inline media entries carry no text, and are left out.
-  onTranscript(({ entries }) => {
-    const texts = entries.flatMap(entry =>
-      'text' in entry && typeof entry.text === 'string' ? [entry.text] : []
+  onTranscript(payload => {
+    const transcript = parseTranscript(payload, {
+      limit: Number.POSITIVE_INFINITY,
+      receivedAt: 0,
+    })
+
+    if (!transcript) return
+
+    const texts = transcript.messageLog.flatMap(entry =>
+      'text' in entry ? [entry.text] : []
     )
 
     received.transcripts.push(texts)

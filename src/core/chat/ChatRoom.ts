@@ -47,6 +47,7 @@ import {
   parseIdentityChallenge,
   parseIdentityProof,
   parseTranscript,
+  parseTypingStatus,
   parseUnsentInlineMedia,
   parseUnsentMessage,
   parseUserMetadata,
@@ -124,6 +125,7 @@ enum MalformedFrame {
   METADATA = 'peer metadata',
   IDENTITY_CHALLENGE = 'identity challenge',
   IDENTITY_PROOF = 'identity proof',
+  TYPING_STATUS = 'typing status',
 }
 
 /**
@@ -1598,10 +1600,20 @@ export class ChatRoom extends EventTarget {
   }
 
   private handleTypingStatus = (
-    { isTyping }: TypingStatus,
+    payload: unknown,
     { peerId }: { peerId: string }
   ) => {
     if (!this.isFromRoomPeer(peerId)) return
+
+    const typingStatus = parseTypingStatus(payload)
+
+    if (!typingStatus) {
+      this.warnMalformed(MalformedFrame.TYPING_STATUS, peerId)
+
+      return
+    }
+
+    const { isTyping } = typingStatus
 
     this.updatePeer(peerId, {
       isTypingGroupMessage: isTyping && !this.isDirectMessageRoom,
