@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DownloadOrigin } from 'core/adapters/types'
 import { ChatRoomEvent } from 'core/chat/events'
@@ -979,6 +979,101 @@ describe('ChatRoom', () => {
         expect(alice.adapters.logger.warn).toHaveBeenCalledWith(
           'Ignored a malformed typing status from peer peer-9'
         )
+      })
+    })
+
+    describe('a malformed frame', () => {
+      const typingWarning = 'Ignored a malformed typing status from peer peer-9'
+      const messageWarning = 'Ignored a malformed message from peer peer-9'
+
+      /** How often Alice has logged `warning`. */
+      const timesWarned = (alice: Client, warning: string) =>
+        vi
+          .mocked(alice.adapters.logger.warn)
+          .mock.calls.filter(([message]) => message === warning).length
+
+      const setUp = async () => {
+        const alice = createVictim()
+        const mallory = createHostilePeer()
+
+        await alice.chatRoom.join()
+        await mallory.announce()
+        await settle()
+
+        return { alice, mallory }
+      }
+
+      it('is logged only the first time a peer sends one of its kind', async () => {
+        // Logging every one handed a peer sending them in a loop a way to
+        // flood the console.
+        const { alice, mallory } = await setUp()
+
+        for (let i = 0; i < 5; i++) {
+          await mallory.send(PeerAction.TYPING_STATUS_CHANGE, null)
+        }
+        await settle()
+
+        expect(timesWarned(alice, typingWarning)).toBe(1)
+      })
+
+      it('is logged once for each kind a peer sends', async () => {
+        const { alice, mallory } = await setUp()
+
+        await mallory.send(PeerAction.TYPING_STATUS_CHANGE, null)
+        await mallory.send(PeerAction.MESSAGE, null)
+        await mallory.send(PeerAction.TYPING_STATUS_CHANGE, null)
+        await mallory.send(PeerAction.MESSAGE, null)
+        await settle()
+
+        expect(timesWarned(alice, typingWarning)).toBe(1)
+        expect(timesWarned(alice, messageWarning)).toBe(1)
+      })
+
+      it('is logged for each peer that sends one', async () => {
+        const { alice, mallory } = await setUp()
+        const trudy = createHostilePeer(8)
+
+        await trudy.announce()
+        await settle()
+
+        await mallory.send(PeerAction.TYPING_STATUS_CHANGE, null)
+        await trudy.send(PeerAction.TYPING_STATUS_CHANGE, null)
+        await settle()
+
+        expect(timesWarned(alice, typingWarning)).toBe(1)
+        expect(
+          timesWarned(
+            alice,
+            'Ignored a malformed typing status from peer peer-8'
+          )
+        ).toBe(1)
+      })
+
+      it('is logged again once the peer has left and come back', async () => {
+        const { alice, mallory } = await setUp()
+
+        await mallory.send(PeerAction.TYPING_STATUS_CHANGE, null)
+        await settle()
+
+        mallory.transport.leaveRoom()
+        await settle()
+
+        const returningMallory = createHostilePeer()
+
+        // Listening is what has the network announce the join, as a ChatRoom's
+        // join() does.
+        returningMallory.transport.onPeerJoin(PeerHookType.NEW_PEER, () => {})
+        await returningMallory.announce()
+        await waitFor(
+          () =>
+            alice.chatRoom.getPeers().some(({ peerId }) => peerId === 'peer-9'),
+          'Mallory to be listed again'
+        )
+
+        await returningMallory.send(PeerAction.TYPING_STATUS_CHANGE, null)
+        await settle()
+
+        expect(timesWarned(alice, typingWarning)).toBe(2)
       })
     })
 
