@@ -16,6 +16,8 @@ interface Props {
    * around a whole screen but not one around a single item in a list.
    */
   fallback?: ReactNode
+  /** Called once with what `children` threw, after it has been logged. */
+  onError?: (error: Error) => void
 }
 
 interface State {
@@ -36,6 +38,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public override componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error:', error, errorInfo)
+    this.props.onError?.(error)
   }
 
   public override render() {

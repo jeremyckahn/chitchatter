@@ -38,6 +38,12 @@ export interface MessageProps {
   message: IMessage | I_InlineMedia
   showAuthor: boolean
   userId: string
+  /**
+   * Called when the whole message, author line included, fails to render and
+   * is replaced by a notice. The transcript uses it to give the next message
+   * an author line of its own, since this one no longer shows its author.
+   */
+  onRenderFailure?: () => void
 }
 
 const typographyFactory =
@@ -174,7 +180,11 @@ const UnrenderableMessage = () => (
   </Typography>
 )
 
-const MessageView = ({ message, showAuthor, userId }: MessageProps) => {
+const MessageView = ({
+  message,
+  showAuthor,
+  userId,
+}: Omit<MessageProps, 'onRenderFailure'>) => {
   let backgroundColor: string
 
   if (message.authorId === userId) {
@@ -281,8 +291,8 @@ const MessageView = ({ message, showAuthor, userId }: MessageProps) => {
  * its own rather than taking the room down with it: its content first, and the
  * whole message only if its author line or bubble throws too.
  */
-export const Message = (props: MessageProps) => (
-  <ErrorBoundary fallback={<UnrenderableMessage />}>
+export const Message = ({ onRenderFailure, ...props }: MessageProps) => (
+  <ErrorBoundary fallback={<UnrenderableMessage />} onError={onRenderFailure}>
     <MessageView {...props} />
   </ErrorBoundary>
 )

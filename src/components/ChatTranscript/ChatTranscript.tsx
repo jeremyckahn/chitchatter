@@ -76,6 +76,18 @@ export const ChatTranscript = ({
   const theme = useTheme()
   const boxRef = useRef<HTMLDivElement>(null)
   const [previousMessageLogLength, setPreviousMessageLogLength] = useState(0)
+  // Messages replaced whole by a notice, author line and all. The message
+  // after one starts a run of its own, or it would show under the last author
+  // line above it, which may be someone else's.
+  const [unrenderedMessageIds, setUnrenderedMessageIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set())
+
+  const markUnrendered = (messageId: string) => {
+    setUnrenderedMessageIds(ids =>
+      ids.has(messageId) ? ids : new Set([...ids, messageId])
+    )
+  }
 
   useEffect(() => {
     const { current: boxEl } = boxRef
@@ -155,9 +167,12 @@ export const ChatTranscript = ({
         // starts a new run as well. A message from an unverified sender always
         // gets its own line and badge, so that none of them passes for one
         // from the verified user that shares its name. Relayed history, which
-        // the divider sets apart, never shares a run with a live message.
+        // the divider sets apart, never shares a run with a live message. A
+        // message that could not be rendered shows no author line, so it
+        // cannot lend one to the message after it.
         const isFirstMessageInGroup =
           previousMessage === undefined ||
+          unrenderedMessageIds.has(previousMessage.id) ||
           previousMessage.authorId !== message.authorId ||
           getAuthorVerificationState(previousMessage) !==
             getAuthorVerificationState(message) ||
@@ -170,6 +185,9 @@ export const ChatTranscript = ({
             <Message
               message={message}
               userId={userId}
+              onRenderFailure={() => {
+                markUnrendered(message.id)
+              }}
               showAuthor={
                 isFirstMessageInGroup ||
                 getAuthorVerificationState(message) ===

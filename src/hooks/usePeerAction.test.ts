@@ -85,7 +85,19 @@ describe('usePeerAction', () => {
       peerId: 'sender',
     })
     expect(console.warn).toHaveBeenCalledWith(
-      `Ignored a malformed ${PeerAction.VIDEO_CHANGE} from peer sender`
+      `Ignoring malformed ${PeerAction.VIDEO_CHANGE} frames from peer sender`
     )
+  })
+
+  test("warns about a peer's malformed frames once, however many it sends", async () => {
+    const onReceive = renderVideoAction()
+
+    for (let i = 0; i < 5; i++) await sendRaw('EXPLODING')
+    await sendRaw(VideoState.PLAYING)
+
+    await waitFor(() => {
+      expect(onReceive).toHaveBeenCalledTimes(1)
+    })
+    expect(console.warn).toHaveBeenCalledTimes(1)
   })
 })

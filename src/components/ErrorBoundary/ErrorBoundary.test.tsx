@@ -72,4 +72,19 @@ describe('ErrorBoundary', () => {
       expect.anything()
     )
   })
+
+  test('reports what it catches to onError', () => {
+    const onError = vi.fn()
+
+    render(
+      <ErrorBoundary fallback="fallback" onError={onError}>
+        <Thrower />
+      </ErrorBoundary>
+    )
+
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'kaboom' })
+    )
+  })
 })

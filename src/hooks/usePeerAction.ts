@@ -1,6 +1,6 @@
 import { PeerTransport } from 'core/transport/types'
 import { PeerAction } from 'core/models/network'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ActionNamespace,
   ActionProgress,
@@ -16,6 +16,9 @@ import {
  * or return `null` to have the frame dropped, before `onReceive` sees it. The
  * parser is required so that no consumer can skip the check. `T` excludes
  * `null`, which is what a parser returns for a frame it rejects.
+ *
+ * A peer's first rejected frame is logged and the rest are dropped quietly,
+ * so that a peer sending them in a loop cannot flood the console.
  */
 export const usePeerAction = <T extends NonNullable<DataPayload>>({
   peerRoom,
@@ -33,15 +36,19 @@ export const usePeerAction = <T extends NonNullable<DataPayload>>({
   const [[sender, connectReceiver, progress, disconnectReceiver]] = useState(
     () => peerRoom.makeAction<T>(peerAction, namespace)
   )
+  const peersWarnedAbout = useRef(new Set<string>())
 
   useEffect(() => {
     connectReceiver((payload, context) => {
       const data = parse(payload)
 
       if (data === null) {
-        console.warn(
-          `Ignored a malformed ${peerAction} from peer ${context.peerId}`
-        )
+        if (!peersWarnedAbout.current.has(context.peerId)) {
+          peersWarnedAbout.current.add(context.peerId)
+          console.warn(
+            `Ignoring malformed ${peerAction} frames from peer ${context.peerId}`
+          )
+        }
 
         return
       }

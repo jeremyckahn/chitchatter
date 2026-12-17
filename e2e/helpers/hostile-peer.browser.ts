@@ -45,6 +45,12 @@ const appId = `${encodeURI(window.location.origin)}_${process.env['VITE_NAME']}`
 const rtcConfig: RTCConfiguration = { iceServers: [] }
 
 /**
+ * Stands in for the text of a chat frame or transcript entry that the app's
+ * parsers reject, so that what reached this peer is never undercounted.
+ */
+const malformedFrame = '<malformed frame>'
+
+/**
  * One entry of a transcript, as a hostile peer writes it: a flat record of
  * whatever fields it likes. It is deliberately not `ReceivedMessage`, since the
  * point is to send what a well-behaved client never would.
@@ -224,7 +230,7 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     return ownKeys
   }
 
-  // Every announcement a peer sent this one, verbatim: what a replay re-sends.
+  // Every well-formed announcement a peer sent this one: what a replay re-sends.
   const overheard: UserMetadata[] = []
 
   // The announcement this peer greets each newcomer with, once it has one.
@@ -284,7 +290,10 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
   })
 
   // What the app sends is narrowed with the app's own parsers, as it narrows
-  // what it receives: a frame they reject is left out.
+  // what it receives. A chat frame they reject is still recorded, as
+  // `malformedFrame`, so that a test checking what reached this peer sees it:
+  // a leak is a leak whatever shape it takes. An announcement they reject is
+  // left out, as there is nothing in it to replay.
   onMetadata(payload => {
     const metadata = parseUserMetadata(payload)
 
@@ -307,10 +316,7 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
 
   onMessage(payload => {
     const message = parseUnsentMessage(payload)
-
-    if (!message) return
-
-    const { text } = message
+    const text = message ? message.text : malformedFrame
 
     received.messages.push(text)
     received.chatInOrder.push(`message:${text}`)
@@ -323,11 +329,19 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
       receivedAt: 0,
     })
 
-    if (!transcript) return
-
-    const texts = transcript.messageLog.flatMap(entry =>
-      'text' in entry ? [entry.text] : []
-    )
+    // Malformed entries are listed after the well-formed ones, one marker
+    // each: their place among them is lost with their shape.
+    const texts = transcript
+      ? [
+          ...transcript.messageLog.flatMap(entry =>
+            'text' in entry ? [entry.text] : []
+          ),
+          ...Array.from(
+            { length: transcript.malformedCount },
+            () => malformedFrame
+          ),
+        ]
+      : [malformedFrame]
 
     received.transcripts.push(texts)
     received.chatInOrder.push(`transcript:${JSON.stringify(texts)}`)
