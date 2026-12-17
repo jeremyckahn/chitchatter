@@ -4,6 +4,7 @@ import { funAnimalName } from 'fun-animal-names'
 import { SettingsContext } from 'contexts/SettingsContext'
 import { PeerVerificationState, ReceivedMessage } from 'core/models/chat'
 import { unverifiedAuthorLabel } from 'components/Message/AuthorVerificationBadge'
+import { unrenderableMessageNotice } from 'components/Message/Message'
 import { userSettingsContextStubFactory } from 'test-utils/stubs/settingsContext'
 
 import {
@@ -139,5 +140,48 @@ describe('ChatTranscript', () => {
     renderTranscript([relayed('a')])
 
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  describe('a message that could not be rendered at all', () => {
+    // React, jsdom and the boundaries all report what they catch, which is
+    // expected here and would only bury the test output.
+    const silenceCaughtError = (event: ErrorEvent) => {
+      event.preventDefault()
+    }
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      window.addEventListener('error', silenceCaughtError)
+    })
+
+    afterEach(() => {
+      window.removeEventListener('error', silenceCaughtError)
+      vi.restoreAllMocks()
+    })
+
+    test("does not let its author's next message pass under someone else's author line", () => {
+      const otherUserId = 'other-user'
+
+      renderTranscript([
+        {
+          ...received('a', PeerVerificationState.VERIFIED),
+          authorId: otherUserId,
+        },
+        // `Intl.DateTimeFormat` throws a `RangeError` for `NaN`, which takes
+        // the whole message down, author line included.
+        {
+          ...received('b', PeerVerificationState.VERIFIED),
+          timeSent: Number.NaN,
+        },
+        received('c', PeerVerificationState.VERIFIED),
+      ])
+
+      screen.getByText(unrenderableMessageNotice)
+
+      const nextMessage = screen.getByText('text of c').closest('.Message')
+
+      expect(nextMessage).not.toBeNull()
+      expect(nextMessage).toHaveTextContent(funAnimalName(peerUserId))
+    })
   })
 })

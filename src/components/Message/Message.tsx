@@ -27,6 +27,7 @@ import {
   isMessageAuthorKeyProven,
 } from 'core/names/peerNames'
 import { CopyableBlock } from 'components/CopyableBlock/CopyableBlock'
+import { ErrorBoundary } from 'components/ErrorBoundary'
 
 import { AuthorVerificationBadge } from './AuthorVerificationBadge'
 import { InlineMedia } from './InlineMedia'
@@ -37,6 +38,12 @@ export interface MessageProps {
   message: IMessage | I_InlineMedia
   showAuthor: boolean
   userId: string
+  /**
+   * Called when the whole message, author line included, fails to render and
+   * is replaced by a notice. The transcript uses it to give the next message
+   * an author line of its own, since this one no longer shows its author.
+   */
+  onRenderFailure?: () => void
 }
 
 const typographyFactory =
@@ -108,7 +115,76 @@ const isYouTubeLink = (message: IMessage) => {
   return typeof getYouTubeVideoId(message.text) === 'string'
 }
 
-export const Message = ({ message, showAuthor, userId }: MessageProps) => {
+/** What a bubble holds: inline media, a YouTube embed or Markdown text. */
+const MessageContent = ({ message }: { message: IMessage | I_InlineMedia }) => {
+  if (isInlineMedia(message)) {
+    return (
+      <InlineMedia magnetURI={message.magnetURI} fileKey={message.fileKey} />
+    )
+  }
+
+  if (isYouTubeLink(message)) {
+    return <YouTube videoId={getYouTubeVideoId(message.text)} />
+  }
+
+  return (
+    <StyledMarkdown
+      components={componentMap}
+      remarkPlugins={[remarkGfm]}
+      sx={{
+        '& pre': {
+          overflow: 'auto',
+        },
+        '& ol': {
+          pl: 2,
+          listStyleType: 'decimal',
+        },
+        '& ul': {
+          pl: 2,
+          listStyleType: 'disc',
+        },
+      }}
+    >
+      {message.text}
+    </StyledMarkdown>
+  )
+}
+
+export const unrenderableMessageText = "This message couldn't be displayed."
+export const unrenderableMessageNotice = "A message couldn't be displayed"
+
+/**
+ * Shown inside the bubble when its content throws, so the author line,
+ * verification badge and time stay. Nothing of the message or the error is
+ * shown: either may hold text a peer chose.
+ */
+const UnrenderableMessageContent = () => (
+  <Typography variant="body1" sx={{ fontStyle: 'italic' }}>
+    {unrenderableMessageText}
+  </Typography>
+)
+
+/** Shown in place of the whole message when even its frame throws. */
+const UnrenderableMessage = () => (
+  <Typography
+    variant="caption"
+    display="block"
+    sx={{
+      textAlign: 'center',
+      color: 'text.secondary',
+      clear: 'both',
+      py: 0.5,
+    }}
+  >
+    {unrenderableMessageNotice}
+  </Typography>
+)
+
+const MessageView = ({
+  message,
+  showAuthor,
+  userId,
+}: Omit<MessageProps, 'onRenderFailure'>) => {
   let backgroundColor: string
 
   if (message.authorId === userId) {
@@ -201,36 +277,22 @@ export const Message = ({ message, showAuthor, userId }: MessageProps) => {
           }}
           maxWidth="85%"
         >
-          {isInlineMedia(message) ? (
-            <InlineMedia
-              magnetURI={message.magnetURI}
-              fileKey={message.fileKey}
-            />
-          ) : isYouTubeLink(message) ? (
-            <YouTube videoId={getYouTubeVideoId(message.text)} />
-          ) : (
-            <StyledMarkdown
-              components={componentMap}
-              remarkPlugins={[remarkGfm]}
-              sx={{
-                '& pre': {
-                  overflow: 'auto',
-                },
-                '& ol': {
-                  pl: 2,
-                  listStyleType: 'decimal',
-                },
-                '& ul': {
-                  pl: 2,
-                  listStyleType: 'disc',
-                },
-              }}
-            >
-              {message.text}
-            </StyledMarkdown>
-          )}
+          <ErrorBoundary fallback={<UnrenderableMessageContent />}>
+            <MessageContent message={message} />
+          </ErrorBoundary>
         </Box>
       </Tooltip>
     </Box>
   )
 }
+
+/**
+ * One message of the transcript. A message that fails to render is replaced on
+ * its own rather than taking the room down with it: its content first, and the
+ * whole message only if its author line or bubble throws too.
+ */
+export const Message = ({ onRenderFailure, ...props }: MessageProps) => (
+  <ErrorBoundary fallback={<UnrenderableMessage />} onError={onRenderFailure}>
+    <MessageView {...props} />
+  </ErrorBoundary>
+)

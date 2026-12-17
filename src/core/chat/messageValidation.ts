@@ -11,6 +11,7 @@ import {
   isFileKey,
   ReceivedInlineMedia,
   ReceivedMessage,
+  TypingStatus,
   UnsentInlineMedia,
   UnsentMessage,
 } from 'core/models/chat'
@@ -150,6 +151,21 @@ export const parseFileOfferMetadata = (
   }
 
   return { magnetURI, fileKey, isAllInlineMedia }
+}
+
+/**
+ * A typing status, or `null` if `value` is not exactly one. Anything but a
+ * boolean would leak into the peer list and the `TYPING_STATUS_CHANGE` event,
+ * both of which promise one: a `0` there renders as a literal "0".
+ */
+export const parseTypingStatus = (value: unknown): TypingStatus | null => {
+  if (!isRecord(value)) return null
+
+  const { isTyping } = value
+
+  if (typeof isTyping !== 'boolean') return null
+
+  return { isTyping }
 }
 
 /**

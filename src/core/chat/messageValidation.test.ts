@@ -7,6 +7,7 @@ import {
   parseIdentityChallenge,
   parseIdentityProof,
   parseTranscript,
+  parseTypingStatus,
   parseUnsentInlineMedia,
   parseUnsentMessage,
   parseUserMetadata,
@@ -430,5 +431,32 @@ describe('parseIdentityProof', () => {
     ],
   ])('rejects %s', (_, value) => {
     expect(parseIdentityProof(value)).toBeNull()
+  })
+})
+
+describe('parseTypingStatus', () => {
+  it.each([true, false])('accepts isTyping: %s', isTyping => {
+    expect(parseTypingStatus({ isTyping })).toEqual({ isTyping })
+  })
+
+  it('returns a copy that carries nothing the protocol does not define', () => {
+    const input = { isTyping: true, extra: 1 }
+    const parsed = parseTypingStatus(input)
+
+    expect(parsed).toEqual({ isTyping: true })
+    expect(parsed).not.toBe(input)
+  })
+
+  it.each<[string, unknown]>([
+    ['null', null],
+    ['undefined', undefined],
+    ['a bare boolean', true],
+    ['an array', [{ isTyping: true }]],
+    ['a missing isTyping', {}],
+    ['a string isTyping', { isTyping: 'yes' }],
+    ['a numeric isTyping', { isTyping: 0 }],
+    ['a null isTyping', { isTyping: null }],
+  ])('rejects %s', (_, value) => {
+    expect(parseTypingStatus(value)).toBeNull()
   })
 })

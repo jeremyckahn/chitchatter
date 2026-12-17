@@ -12,6 +12,11 @@
 import { trackerUrls } from 'config/trackerUrls'
 import { deriveUserIdFromKey } from 'core/chat/identity'
 import { signMessage, UnsignedEntry } from 'core/chat/messageSignature'
+import {
+  parseTranscript,
+  parseUnsentMessage,
+  parseUserMetadata,
+} from 'core/chat/messageValidation'
 import { MessageTranscript, UserMetadata } from 'core/chat/protocol'
 import { encryption } from 'core/crypto/Encryption'
 import { isRecord } from 'core/lib/type-guards'
@@ -38,6 +43,12 @@ import { FileTransferService } from 'services/FileTransfer'
 const appId = `${encodeURI(window.location.origin)}_${process.env['VITE_NAME']}`
 
 const rtcConfig: RTCConfiguration = { iceServers: [] }
+
+/**
+ * Stands in for the text of a chat frame or transcript entry that the app's
+ * parsers reject, so that what reached this peer is never undercounted.
+ */
+const malformedFrame = '<malformed frame>'
 
 /**
  * One entry of a transcript, as a hostile peer writes it: a flat record of
@@ -219,7 +230,7 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     return ownKeys
   }
 
-  // Every announcement a peer sent this one, verbatim: what a replay re-sends.
+  // Every well-formed announcement a peer sent this one: what a replay re-sends.
   const overheard: UserMetadata[] = []
 
   // The announcement this peer greets each newcomer with, once it has one.
@@ -278,8 +289,15 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
     sendTone(peerId)
   })
 
-  onMetadata(data => {
-    overheard.push(data)
+  // What the app sends is narrowed with the app's own parsers, as it narrows
+  // what it receives. A chat frame they reject is still recorded, as
+  // `malformedFrame`, so that a test checking what reached this peer sees it:
+  // a leak is a leak whatever shape it takes. An announcement they reject is
+  // left out, as there is nothing in it to replay.
+  onMetadata(payload => {
+    const metadata = parseUserMetadata(payload)
+
+    if (metadata) overheard.push(metadata)
   })
 
   const announce = async (metadata: UserMetadata) => {
@@ -296,16 +314,34 @@ export const joinRoomAsHostilePeer = (roomId: string) => {
       inlineMediaFiles.push(toFileReference(data))
   })
 
-  onMessage(({ text }) => {
+  onMessage(payload => {
+    const message = parseUnsentMessage(payload)
+    const text = message ? message.text : malformedFrame
+
     received.messages.push(text)
     received.chatInOrder.push(`message:${text}`)
   })
 
   // Inline media entries carry no text, and are left out.
-  onTranscript(({ entries }) => {
-    const texts = entries.flatMap(entry =>
-      'text' in entry && typeof entry.text === 'string' ? [entry.text] : []
-    )
+  onTranscript(payload => {
+    const transcript = parseTranscript(payload, {
+      limit: Number.POSITIVE_INFINITY,
+      receivedAt: 0,
+    })
+
+    // Malformed entries are listed after the well-formed ones, one marker
+    // each: their place among them is lost with their shape.
+    const texts = transcript
+      ? [
+          ...transcript.messageLog.flatMap(entry =>
+            'text' in entry ? [entry.text] : []
+          ),
+          ...Array.from(
+            { length: transcript.malformedCount },
+            () => malformedFrame
+          ),
+        ]
+      : [malformedFrame]
 
     received.transcripts.push(texts)
     received.chatInOrder.push(`transcript:${JSON.stringify(texts)}`)

@@ -47,6 +47,7 @@ import {
   parseIdentityChallenge,
   parseIdentityProof,
   parseTranscript,
+  parseTypingStatus,
   parseUnsentInlineMedia,
   parseUnsentMessage,
   parseUserMetadata,
@@ -124,6 +125,7 @@ enum MalformedFrame {
   METADATA = 'peer metadata',
   IDENTITY_CHALLENGE = 'identity challenge',
   IDENTITY_PROOF = 'identity proof',
+  TYPING_STATUS = 'typing status',
 }
 
 /**
@@ -238,6 +240,14 @@ export class ChatRoom extends EventTarget {
    * resurrected into the list as a ghost that never leaves again.
    */
   private departedPeerIds: Set<string> = new Set()
+
+  /**
+   * The kinds of malformed frame already logged for each peer, keyed by peer
+   * id. Only a peer's first bad frame of each kind is logged, so one sending
+   * them in a loop cannot flood the log.
+   */
+  private malformedFramesWarnedAbout: Map<string, Set<MalformedFrame>> =
+    new Map()
 
   /** Each peer's announced identity, keyed by peer id. */
   private identityClaims: Map<string, PeerIdentityClaim> = new Map()
@@ -1231,6 +1241,12 @@ export class ChatRoom extends EventTarget {
   }
 
   private warnMalformed = (what: MalformedFrame, peerId: string) => {
+    const warnedAbout = this.malformedFramesWarnedAbout.get(peerId) ?? new Set()
+
+    if (warnedAbout.has(what)) return
+
+    warnedAbout.add(what)
+    this.malformedFramesWarnedAbout.set(peerId, warnedAbout)
     this.adapters.logger.warn(`Ignored a malformed ${what} from peer ${peerId}`)
   }
 
@@ -1598,10 +1614,20 @@ export class ChatRoom extends EventTarget {
   }
 
   private handleTypingStatus = (
-    { isTyping }: TypingStatus,
+    payload: unknown,
     { peerId }: { peerId: string }
   ) => {
     if (!this.isFromRoomPeer(peerId)) return
+
+    const typingStatus = parseTypingStatus(payload)
+
+    if (!typingStatus) {
+      this.warnMalformed(MalformedFrame.TYPING_STATUS, peerId)
+
+      return
+    }
+
+    const { isTyping } = typingStatus
 
     this.updatePeer(peerId, {
       isTypingGroupMessage: isTyping && !this.isDirectMessageRoom,
@@ -1879,6 +1905,7 @@ export class ChatRoom extends EventTarget {
     this.heldMessages.delete(peerId)
     this.messagesForUnlistedPeers.delete(peerId)
     this.peersBeingHandedOver.delete(peerId)
+    this.malformedFramesWarnedAbout.delete(peerId)
 
     // A sender that leaves before announcing itself never said who it was, so
     // what it handed over is never shown.

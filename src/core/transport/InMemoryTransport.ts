@@ -209,9 +209,9 @@ export class InMemoryTransport implements PeerTransport {
     // rooms on this action alone.
     let receiver: ((data: DataPayload, peerId: string) => void) | null = null
 
-    const connectReceiver: ActionReceiver<T> = callback => {
+    const connectReceiver: ActionReceiver = callback => {
       receiver = (data, peerId) => {
-        callback(data as T, { peerId })
+        callback(data, { peerId })
       }
 
       receivers.add(receiver)

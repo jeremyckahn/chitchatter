@@ -14,6 +14,7 @@ import {
 import { isRecord } from 'core/lib/type-guards'
 import { usePeerAction } from 'hooks/usePeerAction'
 
+import { parseVideoState } from './peerMediaState'
 import {
   useSendToListedPeers,
   useStreamToListedPeers,
@@ -68,6 +69,7 @@ export function useRoomVideo({ peerRoom }: UseRoomVideoConfig) {
     namespace: ActionNamespace.GROUP,
     peerAction: PeerAction.VIDEO_CHANGE,
     peerRoom,
+    parse: parseVideoState,
     onReceive: (videoState, { peerId }: MessageContext) => {
       updatePeer(peerId, { videoState })
 

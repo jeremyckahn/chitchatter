@@ -22,6 +22,11 @@ import {
   MessageTranscript,
   UserMetadata,
 } from 'core/chat/protocol'
+import {
+  parseIdentityChallenge,
+  parseIdentityProof,
+  parseUserMetadata,
+} from 'core/chat/messageValidation'
 import { encryption } from 'core/crypto/Encryption'
 import { PeerAction } from 'core/models/network'
 import { PeerVerificationState } from 'core/models/chat'
@@ -352,7 +357,7 @@ export const createRawPeer = (
   const metadataReceived: Array<{ data: UserMetadata; peerId: string }> = []
   const contentReceived: Array<{
     peerAction: (typeof roomContentActions)[number]
-    data: DataPayload
+    data: unknown
     peerId: string
   }> = []
   const challengesReceived: Array<{ challenge: string; peerId: string }> = []
@@ -362,14 +367,31 @@ export const createRawPeer = (
     | ((challenge: string, fromPeerId: string) => Promise<void>)
     | null = null
 
-  onMetadata((data, context) => {
+  // What a ChatRoom sends is narrowed with the parsers it uses itself, and a
+  // frame they reject fails the test: a room under test sending one is a bug.
+  onMetadata((payload, context) => {
+    const data = parseUserMetadata(payload)
+
+    if (!data) throw new TypeError('A room sent malformed metadata')
+
     metadataReceived.push({ data, peerId: context.peerId })
   })
-  onChallenge(({ challenge }, context) => {
-    challengesReceived.push({ challenge, peerId: context.peerId })
-    void answerChallenge?.(challenge, context.peerId)
+  onChallenge((payload, context) => {
+    const parsed = parseIdentityChallenge(payload)
+
+    if (!parsed) throw new TypeError('A room sent a malformed challenge')
+
+    challengesReceived.push({
+      challenge: parsed.challenge,
+      peerId: context.peerId,
+    })
+    void answerChallenge?.(parsed.challenge, context.peerId)
   })
-  onProof((proof, context) => {
+  onProof((payload, context) => {
+    const proof = parseIdentityProof(payload)
+
+    if (!proof) throw new TypeError('A room sent a malformed proof')
+
     proofsReceived.push({ proof, peerId: context.peerId })
   })
 
