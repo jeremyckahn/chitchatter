@@ -19,6 +19,7 @@ const createMockResponse = () => {
     json: vi.fn().mockReturnThis(),
     setHeader: vi.fn().mockReturnThis(),
   }
+
   return response
 }
 
@@ -114,6 +115,7 @@ describe('/api/get-config', () => {
   test('returns fallback TURN server when environment variable has invalid RTCConfiguration format', async () => {
     // Base64 encode invalid RTCConfiguration (missing iceServers)
     const invalidConfig = { notIceServers: [] }
+
     process.env.RTC_CONFIG = Buffer.from(
       JSON.stringify(invalidConfig)
     ).toString('base64')
@@ -132,6 +134,7 @@ describe('/api/get-config', () => {
     const emptyConfig = {
       iceServers: [],
     }
+
     process.env.RTC_CONFIG = Buffer.from(JSON.stringify(emptyConfig)).toString(
       'base64'
     )

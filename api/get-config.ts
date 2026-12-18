@@ -40,9 +40,11 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
  */
 
 // Fallback TURN server configuration in case environment variable is missing or invalid
-// 🔒 SECURITY NOTE: These are example credentials for demonstration purposes only.
-// In production, you should replace these with your own TURN server credentials
-// or ensure that RTC_CONFIG environment variable is properly configured.
+// 🔒 SECURITY NOTE: This credential is intentionally public. It is a shared
+// default so that self-hosted instances get a working relay out of the box, and
+// any TURN credential served to a browser is readable by its users anyway. It is
+// not a secret and its exposure is not a vulnerability. Deployments that want
+// their own relay should set the RTC_CONFIG environment variable.
 const fallbackTurnServer: RTCIceServer = {
   urls: ['turn:relay1.expressturn.com:3478'],
   username: 'efQUQ79N77B5BNVVKF',
@@ -179,6 +181,7 @@ const getTurnServer = (): RTCIceServer => {
 
     // Extract TURN server from the configuration
     const turnServer = extractTurnServer(parsedConfig)
+
     if (!turnServer) {
       console.error(
         'No TURN server found in RTC configuration. Using fallback TURN server.'

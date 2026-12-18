@@ -41,7 +41,8 @@ import { Buffer } from 'buffer'
 /**
  * @type RTCIceServer
  */
-// Fallback TURN server in case environment variable is missing or invalid
+// Fallback TURN server in case environment variable is missing or invalid.
+// This credential is intentionally public; see the note in api/get-config.ts.
 /**
  * @type RTCIceServer
  */
@@ -211,9 +212,9 @@ function handleGetConfig(req, res) {
     console.log('CORS headers set with restricted origin')
   }
 
-  // Get rtcConfig from environment variable with validation
+  // Get rtcConfig from environment variable with validation. It can hold a
+  // deployment's own TURN credential, so it is not logged.
   const rtcConfig = getRtcConfig()
-  console.log('Retrieved RTC config:', JSON.stringify(rtcConfig, null, 2))
 
   // Set content type explicitly
   res.setHeader('Content-Type', 'application/json')

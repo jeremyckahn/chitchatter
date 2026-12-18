@@ -158,6 +158,18 @@ const config = () => {
             exclude: ['**/node_modules/**'],
           },
         },
+        {
+          // The serverless API functions run in Node on Vercel. Like the
+          // scripts project, this stays clear of the app's browser polyfills.
+          extends: false,
+          test: {
+            name: 'api',
+            globals: true,
+            environment: 'node',
+            include: ['api/**/*.test.ts'],
+            exclude: ['**/node_modules/**'],
+          },
+        },
       ],
     },
   })
