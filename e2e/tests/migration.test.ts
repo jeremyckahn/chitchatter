@@ -118,9 +118,11 @@ test.describe('Migration', () => {
 
     await expect(usernameText).toBeVisible()
 
-    // Retrieve updated settings from IndexedDB and assert legacy key reuse
-    const updatedSettings = await page1.evaluate(async () => {
-      return new Promise<any>((resolve, reject) => {
+    // Retrieve the migrated settings from IndexedDB: the legacy key strings are
+    // gone, replaced by the same identity held as CryptoKeys, with a private key
+    // that can no longer be exported.
+    const storedIdentity = await page1.evaluate(async () => {
+      const stored = await new Promise<unknown>((resolve, reject) => {
         const request = indexedDB.open('chitchatter')
 
         request.onerror = () => reject(request.error)
@@ -139,9 +141,42 @@ test.describe('Migration', () => {
           }
         }
       })
+
+      if (
+        typeof stored !== 'object' ||
+        stored === null ||
+        !('publicKey' in stored) ||
+        !('privateKey' in stored)
+      ) {
+        throw new Error('No user settings were stored')
+      }
+
+      const { publicKey, privateKey } = stored
+
+      if (
+        !(publicKey instanceof CryptoKey) ||
+        !(privateKey instanceof CryptoKey)
+      ) {
+        return {
+          publicKeyType: typeof publicKey,
+          privateKeyType: typeof privateKey,
+        }
+      }
+
+      const spki = await window.crypto.subtle.exportKey('spki', publicKey)
+
+      return {
+        publicKeyBase64: btoa(String.fromCharCode(...new Uint8Array(spki))),
+        privateKeyType: privateKey.type,
+        isPrivateKeyExtractable: privateKey.extractable,
+      }
     })
 
-    expect(updatedSettings.publicKey).toBe(legacyPublicKeyBase64)
+    expect(storedIdentity).toEqual({
+      publicKeyBase64: legacyPublicKeyBase64,
+      privateKeyType: 'private',
+      isPrivateKeyExtractable: false,
+    })
 
     // Join a public room with the migrated user
     await page1.goto('/')
