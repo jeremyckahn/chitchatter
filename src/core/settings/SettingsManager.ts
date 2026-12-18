@@ -77,7 +77,14 @@ export class SettingsManager {
     }
 
     if (persisted && persisted.privateKey !== loaded.privateKey) {
-      await this.save(loaded)
+      try {
+        await this.save(loaded)
+      } catch {
+        // Best-effort. The settings are usable in memory either way, and a
+        // failed write (a full quota, or storage that cannot clone a
+        // `CryptoKey`) must not stop the app from starting: what is stored is
+        // left as it was, and the next load migrates it again.
+      }
     }
 
     return loaded

@@ -369,6 +369,31 @@ describe('SettingsManager', () => {
       expect(isIdentityPrivateKey(stored?.['privateKey'])).toBe(true)
     })
 
+    it('still loads, and retries next time, when the migrated settings cannot be written', async () => {
+      const storage = createCloningStorage()
+      const manager = new SettingsManager({
+        storage: {
+          ...storage,
+          setItem: async () => {
+            // What IndexedDB throws when it cannot clone a value.
+            throw new DOMException('cannot clone', 'DataCloneError')
+          },
+        },
+        serializationService: serialization,
+      })
+
+      await seedLegacySettings(storage)
+
+      const loaded = await manager.load(defaults)
+
+      expect(loaded.userId).toBe(legacyUserId)
+      expect(loaded.privateKey.extractable).toBe(false)
+      // Nothing was lost: the next load can migrate it again.
+      expect((await readStored(storage))?.['privateKey']).toBe(
+        legacy.privateKeyString
+      )
+    })
+
     it('migrates in memory, without failing, when storage is read-only', async () => {
       // How an embedded instance sees storage: its writes go nowhere.
       const storage = createCloningStorage()
