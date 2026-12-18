@@ -1,12 +1,15 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 
 import { itemAt } from 'test-utils/itemAt'
+import { generateLegacyIdentity } from 'test-utils/legacyIdentity'
 
 import {
   AllowedKeyType,
   EncryptionService,
   RoomSecretVersion,
   getRoomSecretVersion,
+  isIdentityPrivateKey,
+  isIdentityPublicKey,
   roomSecretKdfIterations,
 } from './Encryption'
 
@@ -67,6 +70,36 @@ describe('EncryptionService', () => {
       expect(keyPair.privateKey.algorithm.name).toBe('RSASSA-PKCS1-v1_5')
       expect(keyPair.publicKey.usages).toContain('verify')
       expect(keyPair.privateKey.usages).toContain('sign')
+    })
+
+    it('makes a private key that can never be exported', async () => {
+      const { privateKey } = await service.generateKeyPair()
+
+      expect(privateKey.extractable).toBe(false)
+      await expect(
+        globalThis.crypto.subtle.exportKey('pkcs8', privateKey)
+      ).rejects.toThrow()
+      await expect(
+        globalThis.crypto.subtle.exportKey('jwk', privateKey)
+      ).rejects.toThrow()
+    })
+
+    it('still makes a public key that can be shared with peers', async () => {
+      const { publicKey } = await service.generateKeyPair()
+
+      expect(publicKey.extractable).toBe(true)
+      await expect(service.stringifyCryptoKey(publicKey)).resolves.toEqual(
+        expect.any(String)
+      )
+    })
+
+    it('makes a pair whose private key signs for its public key', async () => {
+      const { publicKey, privateKey } = await service.generateKeyPair()
+      const signature = await service.signString(privateKey, 'hello')
+
+      await expect(
+        service.verifySignature(publicKey, signature, 'hello')
+      ).resolves.toBe(true)
     })
   })
 
@@ -161,40 +194,129 @@ describe('EncryptionService', () => {
   })
 
   describe('stringifyCryptoKey', () => {
-    it('should convert a CryptoKey to a base64 string representation', async () => {
+    it('should convert a public CryptoKey to a base64 string', async () => {
       const keyPair = await service.generateKeyPair()
       const pubKeyString = await service.stringifyCryptoKey(keyPair.publicKey)
-      const privKeyString = await service.stringifyCryptoKey(keyPair.privateKey)
 
       expect(typeof pubKeyString).toBe('string')
       expect(pubKeyString.length).toBeGreaterThan(0)
-      expect(typeof privKeyString).toBe('string')
-      expect(privKeyString.length).toBeGreaterThan(0)
+    })
+
+    it('refuses to stringify a private key, even an extractable one', async () => {
+      const { keyPair } = await generateLegacyIdentity()
+
+      await expect(
+        service.stringifyCryptoKey(keyPair.privateKey)
+      ).rejects.toThrow(TypeError)
     })
   })
 
   describe('parseCryptoKeyString', () => {
-    it('should parse a stringified key back into a CryptoKey', async () => {
+    it('should parse a stringified public key back into a CryptoKey', async () => {
       const keyPair = await service.generateKeyPair()
-
       const pubKeyString = await service.stringifyCryptoKey(keyPair.publicKey)
-      const privKeyString = await service.stringifyCryptoKey(keyPair.privateKey)
 
       const parsedPubKey = await service.parseCryptoKeyString(
         pubKeyString,
         AllowedKeyType.PUBLIC
       )
-      const parsedPrivKey = await service.parseCryptoKeyString(
-        privKeyString,
-        AllowedKeyType.PRIVATE
-      )
 
       expect(parsedPubKey.algorithm.name).toBe('RSASSA-PKCS1-v1_5')
       expect(parsedPubKey.usages).toContain('verify')
+      await expect(service.stringifyCryptoKey(parsedPubKey)).resolves.toBe(
+        pubKeyString
+      )
+    })
+
+    it('imports a stored PKCS#8 private key as non-extractable', async () => {
+      const { privateKeyString } = await generateLegacyIdentity()
+
+      const parsedPrivKey = await service.parseCryptoKeyString(
+        privateKeyString,
+        AllowedKeyType.PRIVATE
+      )
 
       expect(parsedPrivKey.algorithm.name).toBe('RSASSA-PKCS1-v1_5')
       expect(parsedPrivKey.usages).toContain('sign')
+      expect(parsedPrivKey.extractable).toBe(false)
+      await expect(
+        globalThis.crypto.subtle.exportKey('pkcs8', parsedPrivKey)
+      ).rejects.toThrow()
     })
+  })
+
+  describe('isIdentityPublicKey and isIdentityPrivateKey', () => {
+    it('accept the halves of a generated identity key pair', async () => {
+      const { publicKey, privateKey } = await service.generateKeyPair()
+
+      expect(isIdentityPublicKey(publicKey)).toBe(true)
+      expect(isIdentityPrivateKey(privateKey)).toBe(true)
+    })
+
+    it('do not accept one half for the other', async () => {
+      const { publicKey, privateKey } = await service.generateKeyPair()
+
+      expect(isIdentityPublicKey(privateKey)).toBe(false)
+      expect(isIdentityPrivateKey(publicKey)).toBe(false)
+    })
+
+    it('refuse an extractable private key', async () => {
+      const { keyPair } = await generateLegacyIdentity()
+
+      expect(isIdentityPrivateKey(keyPair.privateKey)).toBe(false)
+      // The public half of the same pair is a perfectly good public key.
+      expect(isIdentityPublicKey(keyPair.publicKey)).toBe(true)
+    })
+
+    it('refuse a key of another algorithm', async () => {
+      const { publicKey, privateKey } =
+        await globalThis.crypto.subtle.generateKey(
+          { name: 'ECDSA', namedCurve: 'P-256' },
+          false,
+          ['sign', 'verify']
+        )
+
+      expect(isIdentityPublicKey(publicKey)).toBe(false)
+      expect(isIdentityPrivateKey(privateKey)).toBe(false)
+    })
+
+    it('refuse a key of the identity algorithm with another hash', async () => {
+      const { publicKey, privateKey } =
+        await globalThis.crypto.subtle.generateKey(
+          {
+            name: 'RSASSA-PKCS1-v1_5',
+            hash: 'SHA-384',
+            modulusLength: 2048,
+            publicExponent: new Uint8Array([0x01, 0x00, 0x01]),
+          },
+          false,
+          ['sign', 'verify']
+        )
+
+      expect(isIdentityPublicKey(publicKey)).toBe(false)
+      expect(isIdentityPrivateKey(privateKey)).toBe(false)
+    })
+
+    it('refuse a plain object that copies the properties of a key', async () => {
+      const { privateKey } = await service.generateKeyPair()
+      const lookalike = {
+        type: privateKey.type,
+        extractable: privateKey.extractable,
+        algorithm: privateKey.algorithm,
+        usages: privateKey.usages,
+      }
+
+      expect(isIdentityPrivateKey(lookalike)).toBe(false)
+      expect(isIdentityPrivateKey(service.cryptoKeyStub)).toBe(false)
+    })
+
+    it.each([undefined, null, '', 'a key', {}, 42])(
+      'refuse %j',
+      (value: unknown) => {
+        expect(isIdentityPublicKey(value)).toBe(false)
+        expect(isIdentityPrivateKey(value)).toBe(false)
+      }
+    )
   })
 
   // Known-answer vectors computed independently with Python's hashlib, so a

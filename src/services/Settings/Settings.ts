@@ -2,9 +2,9 @@ import { saveAs } from 'file-saver'
 
 import { UserSettings } from 'core/models/settings'
 import {
-  isSerializedUserSettings,
-  migrateSerializedUserSettings,
-  serialization,
+  ImportedUserSettings,
+  parseExportedProfile,
+  toExportedUserSettings,
 } from 'core/settings/serialization'
 
 class InvalidFileError extends Error {
@@ -12,21 +12,28 @@ class InvalidFileError extends Error {
 }
 
 export class SettingsService {
+  /**
+   * Saves the user's preferences to a file. The identity keys are left out:
+   * the private key is non-extractable, so it cannot be written anywhere.
+   */
   exportSettings = async (userSettings: UserSettings) => {
-    const serializedUserSettings =
-      await serialization.serializeUserSettings(userSettings)
-
-    const blob = new Blob([JSON.stringify(serializedUserSettings)], {
-      type: 'application/json;charset=utf-8',
-    })
+    const blob = new Blob(
+      [JSON.stringify(toExportedUserSettings(userSettings))],
+      { type: 'application/json;charset=utf-8' }
+    )
 
     saveAs(blob, `chitchatter-profile-${userSettings.userId}.json`)
   }
 
+  /**
+   * Reads a profile file. Merge the result over the current settings: a
+   * profile exported by this version carries preferences only, so the user
+   * keeps the identity this browser already has.
+   */
   importSettings = async (file: File) => {
     const fileReader = new FileReader()
 
-    const promise = new Promise<UserSettings>((resolve, reject) => {
+    const promise = new Promise<ImportedUserSettings>((resolve, reject) => {
       fileReader.addEventListener('loadend', async evt => {
         try {
           const fileReaderResult = evt.target?.result
@@ -35,18 +42,15 @@ export class SettingsService {
             throw new Error()
           }
 
-          const parsedFileResult: unknown = migrateSerializedUserSettings(
+          const importedUserSettings = await parseExportedProfile(
             JSON.parse(fileReaderResult)
           )
 
-          if (!isSerializedUserSettings(parsedFileResult)) {
+          if (importedUserSettings === null) {
             throw new Error()
           }
 
-          const deserializedUserSettings =
-            await serialization.deserializeUserSettings(parsedFileResult)
-
-          resolve(deserializedUserSettings)
+          resolve(importedUserSettings)
         } catch (_e) {
           const err = new InvalidFileError()
 

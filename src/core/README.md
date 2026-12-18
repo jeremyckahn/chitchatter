@@ -185,6 +185,17 @@ What that gives you, and what it does not:
   see, the key only crosses the room's peer connections, so never log it, put it
   in a notification or send it anywhere else. A payload without a well-formed
   key (`isFileKey`) is dropped: it could never be decrypted.
+- **The identity private key never leaves WebCrypto.** It is generated
+  non-extractable (`EncryptionService.generateKeyPair`) and persisted as the
+  `CryptoKey` it is, which IndexedDB stores by structured clone without making
+  it exportable, so a script in the page can sign with it while the page is open
+  but cannot copy it out. Nothing may turn it into a string:
+  `stringifyCryptoKey` refuses private keys, `SerializationService` refuses to
+  persist an extractable one, and an exported profile holds preferences only.
+  Settings saved by earlier versions hold the key as a PKCS#8 string;
+  `SettingsManager.load` imports it non-extractable and writes the settings back
+  without it. This does not protect against someone who can read the browser
+  profile from disk, which is an accepted limit.
 - **A room password must stay slow to test.** The private room secret encrypts
   the signalling offers that public trackers relay to anybody who announces the
   room's swarm, so those offers are an offline password oracle for anyone who

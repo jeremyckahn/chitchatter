@@ -269,10 +269,10 @@ export const Settings = ({ userId }: SettingsProps) => {
           mb: 2,
         }}
       >
-        Export your Chitchatter profile data so that it can be moved to another
-        browser or device.{' '}
-        <strong>Be careful not to share the exported data with anyone</strong>.
-        It contains your unique verification keys.
+        Export your Chitchatter preferences so that they can be moved to another
+        browser or device. Your identity, the verification keys your user name
+        comes from, stays with this browser and is never written to the exported
+        file.
       </Typography>
       <Button
         variant="outlined"
@@ -299,8 +299,10 @@ export const Settings = ({ userId }: SettingsProps) => {
           mb: 2,
         }}
       >
-        Import your Chitchatter profile that was previously exported from
-        another browser or device.
+        Import Chitchatter preferences that were previously exported from
+        another browser or device. A profile exported by an older version of
+        Chitchatter also contains an identity, which replaces the one this
+        browser has.
       </Typography>
       <FileReaderInput
         {...{

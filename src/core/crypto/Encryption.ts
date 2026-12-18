@@ -61,6 +61,44 @@ export const getRoomSecretVersion = (
   return base64Sha256Pattern.test(secret) ? RoomSecretVersion.V1 : undefined
 }
 
+/**
+ * Whether `value` is a key of the identity algorithm with the given type and
+ * usage. `instanceof` is the check that matters: a plain object can copy every
+ * property of a `CryptoKey`, but WebCrypto refuses to use one.
+ */
+const isIdentityKey = (
+  value: unknown,
+  type: KeyType,
+  usage: KeyUsage
+): value is CryptoKey => {
+  if (!(value instanceof globalThis.CryptoKey)) return false
+
+  const { algorithm } = value
+
+  return (
+    value.type === type &&
+    value.usages.includes(usage) &&
+    algorithm.name === algorithmName &&
+    'hash' in algorithm &&
+    typeof algorithm.hash === 'object' &&
+    algorithm.hash !== null &&
+    'name' in algorithm.hash &&
+    algorithm.hash.name === algorithmHash
+  )
+}
+
+/** Whether `value` is a public key a user's identity can be verified with. */
+export const isIdentityPublicKey = (value: unknown): value is CryptoKey =>
+  isIdentityKey(value, 'public', 'verify')
+
+/**
+ * Whether `value` is a private key this client may sign its identity with. It
+ * must be non-extractable: an extractable identity key is exactly what lets a
+ * script copy the user's identity, so it is never accepted as one.
+ */
+export const isIdentityPrivateKey = (value: unknown): value is CryptoKey =>
+  isIdentityKey(value, 'private', 'sign') && !value.extractable
+
 export class EncryptionService {
   static arrayBufferToBase64(buffer: ArrayBuffer): string {
     const binary = String.fromCharCode(...new Uint8Array(buffer))
@@ -86,7 +124,14 @@ export class EncryptionService {
     usages: [],
   }
 
-  // TODO: Make this configurable
+  /**
+   * Generates an identity key pair. The private key is non-extractable:
+   * WebCrypto will sign with it but never hand its bytes to a script, so code
+   * running in the page (an XSS bug, a compromised dependency) can misuse it
+   * only while the page is open, and cannot copy it out to impersonate the
+   * user afterwards. The public key of a pair is always extractable, which is
+   * what peers and the user id need.
+   */
   generateKeyPair = async (): Promise<CryptoKeyPair> => {
     const keyPair = await globalThis.crypto.subtle.generateKey(
       {
@@ -95,7 +140,7 @@ export class EncryptionService {
         modulusLength: 2048,
         publicExponent: new Uint8Array([0x01, 0x00, 0x01]),
       },
-      true,
+      false,
       ['sign', 'verify']
     )
 
@@ -185,31 +230,49 @@ export class EncryptionService {
     return `${RoomSecretVersion.V2}${roomSecretVersionSeparator}${EncryptionService.arrayBufferToBase64(derivedBits)}`
   }
 
-  stringifyCryptoKey = async (cryptoKey: CryptoKey) => {
+  /**
+   * Encodes a public key as base64 SPKI, the form peers send in their
+   * metadata. Only public keys: there is deliberately no way to turn a
+   * private key back into a string, and identity private keys are
+   * non-extractable, so WebCrypto would refuse anyway.
+   */
+  stringifyCryptoKey = async (cryptoKey: CryptoKey): Promise<string> => {
+    if (cryptoKey.type !== 'public') {
+      throw new TypeError(
+        `Only public keys can be stringified, not a ${cryptoKey.type} key`
+      )
+    }
+
     const exportedKey = await globalThis.crypto.subtle.exportKey(
-      cryptoKey.type === 'public' ? 'spki' : 'pkcs8',
+      'spki',
       cryptoKey
     )
 
-    const exportedKeyAsString =
-      EncryptionService.arrayBufferToBase64(exportedKey)
-
-    return exportedKeyAsString
+    return EncryptionService.arrayBufferToBase64(exportedKey)
   }
 
-  parseCryptoKeyString = async (keyString: string, type: AllowedKeyType) => {
-    const format = type === AllowedKeyType.PUBLIC ? 'spki' : 'pkcs8'
+  /**
+   * Parses a base64 SPKI public key, or a base64 PKCS#8 private key. A
+   * private key only ever arrives as a string from data written before
+   * identity keys were stored as `CryptoKey`s, and it is imported
+   * non-extractable, so it can never be turned back into one.
+   */
+  parseCryptoKeyString = async (
+    keyString: string,
+    type: AllowedKeyType
+  ): Promise<CryptoKey> => {
+    const isPublic = type === AllowedKeyType.PUBLIC
     const keyData = EncryptionService.base64ToArrayBuffer(keyString)
 
     return await globalThis.crypto.subtle.importKey(
-      format,
+      isPublic ? 'spki' : 'pkcs8',
       keyData,
       {
         name: algorithmName,
         hash: algorithmHash,
       },
-      true,
-      type === AllowedKeyType.PUBLIC ? ['verify'] : ['sign']
+      isPublic,
+      isPublic ? ['verify'] : ['sign']
     )
   }
 

@@ -1,31 +1,14 @@
-import { UserSettings } from 'core/models/settings'
 import { encryption } from 'core/crypto/Encryption'
-import {
-  serialization,
-  SerializedUserSettings,
-} from 'core/settings/serialization'
-
-export const mockSerializedPublicKey = 'public key'
-export const mockSerializedPrivateKey = 'private key'
+import { serialization, StoredUserSettings } from 'core/settings/serialization'
 
 export const mockSerialization = serialization
 
-mockSerialization.serializeUserSettings = async (
-  userSettings: UserSettings
-) => {
-  const { publicKey, privateKey, ...userSettingsRest } = userSettings
-
-  return {
-    publicKey: mockSerializedPublicKey,
-    privateKey: mockSerializedPrivateKey,
-    ...userSettingsRest,
-  }
-}
-
+// The stub keys are not real `CryptoKey`s, so the real deserializer would
+// reject them. Tests that render the app with stub settings use this instead.
 mockSerialization.deserializeUserSettings = async (
-  serializedUserSettings: SerializedUserSettings
+  storedUserSettings: StoredUserSettings
 ) => {
-  const { publicKey, privateKey, ...userSettingsRest } = serializedUserSettings
+  const { publicKey, privateKey, ...userSettingsRest } = storedUserSettings
 
   return {
     publicKey: encryption.cryptoKeyStub,

@@ -7,11 +7,8 @@ import { QueryParamKeys } from 'models/shell'
 import { isPostMessageEvent, PostMessageEventName } from 'models/sdk'
 import { userSettingsStorageKey } from 'core/settings/SettingsManager'
 import { getPeerName } from 'core/names/peerNames'
-import {
-  mockSerialization,
-  mockSerializedPrivateKey,
-  mockSerializedPublicKey,
-} from 'test-utils/mocks/mockSerializationService'
+import { encryption } from 'core/crypto/Encryption'
+import { mockSerialization } from 'test-utils/mocks/mockSerializationService'
 import { userSettingsStubFactory } from 'test-utils/stubs/userSettings'
 
 import { DEFAULT_SOUND } from 'config/soundNames'
@@ -73,8 +70,8 @@ test('updates persisted user settings', async () => {
       showActiveTypingStatus: true,
       autoLoadMedia: true,
       isEnhancedConnectivityEnabled: true,
-      publicKey: mockSerializedPublicKey,
-      privateKey: mockSerializedPrivateKey,
+      publicKey: encryption.cryptoKeyStub,
+      privateKey: encryption.cryptoKeyStub,
       selectedSound: DEFAULT_SOUND,
     }
   )
