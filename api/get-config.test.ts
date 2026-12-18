@@ -19,13 +19,14 @@ const createMockResponse = () => {
     json: vi.fn().mockReturnThis(),
     setHeader: vi.fn().mockReturnThis(),
   }
+
   return response
 }
 
 describe('/api/get-config', () => {
   const originalEnv = process.env
 
-  // Test RTC configuration with different TURN server values than fallback
+  // Test RTC configuration
   const testRtcConfig = {
     iceServers: [
       {
@@ -43,12 +44,7 @@ describe('/api/get-config', () => {
     credential: 'testpass456',
   }
 
-  // Fallback TURN server (matches the fallback in the handler)
-  const fallbackTurnServer = {
-    urls: ['turn:relay1.expressturn.com:3478'],
-    username: 'efQUQ79N77B5BNVVKF',
-    credential: 'N4EAUgpjMzPLrxSS',
-  }
+  const notConfiguredResponse = { error: 'TURN server is not configured' }
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -59,8 +55,7 @@ describe('/api/get-config', () => {
   })
 
   test('returns TURN server from environment variable on GET request', async () => {
-    // Set valid base64 encoded RTC config with different TURN server values than fallback
-    // This ensures the test is not a false positive by verifying different values are returned
+    // Set valid base64 encoded RTC config
     process.env.RTC_CONFIG = Buffer.from(
       JSON.stringify(testRtcConfig)
     ).toString('base64')
@@ -74,7 +69,7 @@ describe('/api/get-config', () => {
     expect(res.json).toHaveBeenCalledWith(expectedTurnServer)
   })
 
-  test('returns fallback TURN server when environment variable is missing', async () => {
+  test('responds 503 without credentials when environment variable is missing', async () => {
     delete process.env.RTC_CONFIG
 
     const req = createMockRequest('GET')
@@ -82,11 +77,11 @@ describe('/api/get-config', () => {
 
     await handler(req as any, res as any)
 
-    expect(res.status).toHaveBeenCalledWith(200)
-    expect(res.json).toHaveBeenCalledWith(fallbackTurnServer)
+    expect(res.status).toHaveBeenCalledWith(503)
+    expect(res.json).toHaveBeenCalledWith(notConfiguredResponse)
   })
 
-  test('returns fallback TURN server when environment variable has invalid base64', async () => {
+  test('responds 503 without credentials when environment variable has invalid base64', async () => {
     process.env.RTC_CONFIG = 'invalid-base64!'
 
     const req = createMockRequest('GET')
@@ -94,11 +89,11 @@ describe('/api/get-config', () => {
 
     await handler(req as any, res as any)
 
-    expect(res.status).toHaveBeenCalledWith(200)
-    expect(res.json).toHaveBeenCalledWith(fallbackTurnServer)
+    expect(res.status).toHaveBeenCalledWith(503)
+    expect(res.json).toHaveBeenCalledWith(notConfiguredResponse)
   })
 
-  test('returns fallback TURN server when environment variable has invalid JSON', async () => {
+  test('responds 503 without credentials when environment variable has invalid JSON', async () => {
     // Base64 encode invalid JSON
     process.env.RTC_CONFIG = Buffer.from('{ invalid json }').toString('base64')
 
@@ -107,13 +102,14 @@ describe('/api/get-config', () => {
 
     await handler(req as any, res as any)
 
-    expect(res.status).toHaveBeenCalledWith(200)
-    expect(res.json).toHaveBeenCalledWith(fallbackTurnServer)
+    expect(res.status).toHaveBeenCalledWith(503)
+    expect(res.json).toHaveBeenCalledWith(notConfiguredResponse)
   })
 
-  test('returns fallback TURN server when environment variable has invalid RTCConfiguration format', async () => {
+  test('responds 503 without credentials when environment variable has invalid RTCConfiguration format', async () => {
     // Base64 encode invalid RTCConfiguration (missing iceServers)
     const invalidConfig = { notIceServers: [] }
+
     process.env.RTC_CONFIG = Buffer.from(
       JSON.stringify(invalidConfig)
     ).toString('base64')
@@ -123,15 +119,16 @@ describe('/api/get-config', () => {
 
     await handler(req as any, res as any)
 
-    expect(res.status).toHaveBeenCalledWith(200)
-    expect(res.json).toHaveBeenCalledWith(fallbackTurnServer)
+    expect(res.status).toHaveBeenCalledWith(503)
+    expect(res.json).toHaveBeenCalledWith(notConfiguredResponse)
   })
 
-  test('returns fallback TURN server when configuration has no TURN server', async () => {
+  test('responds 503 without credentials when configuration has no TURN server', async () => {
     // Base64 encode empty RTC config
     const emptyConfig = {
       iceServers: [],
     }
+
     process.env.RTC_CONFIG = Buffer.from(JSON.stringify(emptyConfig)).toString(
       'base64'
     )
@@ -141,8 +138,8 @@ describe('/api/get-config', () => {
 
     await handler(req as any, res as any)
 
-    expect(res.status).toHaveBeenCalledWith(200)
-    expect(res.json).toHaveBeenCalledWith(fallbackTurnServer)
+    expect(res.status).toHaveBeenCalledWith(503)
+    expect(res.json).toHaveBeenCalledWith(notConfiguredResponse)
   })
 
   test('sets CORS headers with allowed origin', async () => {

@@ -14,9 +14,9 @@ const mockEnhancedConnectivity = vi.hoisted(() => ({
 vi.mock('config/enhancedConnectivity', () => mockEnhancedConnectivity)
 
 const mockTurnServer = {
-  urls: ['turn:relay1.expressturn.com:3478'],
-  username: 'efQUQ79N77B5BNVVKF',
-  credential: 'N4EAUgpjMzPLrxSS',
+  urls: ['turn:turn.example.com:3478'],
+  username: 'example-username',
+  credential: 'example-credential',
 }
 
 const createTestQueryClient = () =>
@@ -179,10 +179,7 @@ describe('useTurnConfig', () => {
     const wrapper = createWrapper(queryClient)
 
     const validTurnServerWithArray = {
-      urls: [
-        'turn:relay1.expressturn.com:3478',
-        'turn:relay2.expressturn.com:3478',
-      ],
+      urls: ['turn:turn.example.com:3478', 'turn:turn2.example.com:3478'],
       username: 'testuser',
       credential: 'testpass',
     }
@@ -213,7 +210,7 @@ describe('useTurnConfig', () => {
     const wrapper = createWrapper(queryClient)
 
     const minimalTurnServer = {
-      urls: ['turn:relay1.expressturn.com:3478'],
+      urls: ['turn:turn.example.com:3478'],
     }
 
     global.fetch = vi.fn().mockResolvedValue({

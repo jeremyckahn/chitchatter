@@ -280,12 +280,12 @@ The Enhanced Connectivity feature is an **optional enhancement** that allows use
 
 - Users see a "Networking" section in Settings with a toggle for "Enhanced connectivity"
 - When enabled, the app fetches TURN server configuration from the API endpoint
-- When disabled, the app uses fallback TURN servers only
+- When disabled, the app uses no TURN relay, so peers can only connect directly
 
 **When Enhanced Connectivity is unavailable:**
 
 - The "Networking" section is hidden from the Settings page
-- The feature is treated as permanently disabled (uses fallback TURN servers)
+- The feature is treated as permanently disabled (no TURN relay is used)
 - A console warning is shown to help self-hosters understand how to enable the feature
 
 This conditional behavior ensures that self-hosters who don't configure external TURN servers don't see confusing UI options that won't work for their setup.
