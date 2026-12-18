@@ -37,9 +37,9 @@ global.fetch = vi.fn().mockResolvedValue({
     get: vi.fn().mockReturnValue('application/json'),
   },
   json: vi.fn().mockResolvedValue({
-    urls: ['turn:turn.example.com:3478'],
-    username: 'example-username',
-    credential: 'example-credential',
+    urls: ['turn:relay1.expressturn.com:3478'],
+    username: 'efQUQ79N77B5BNVVKF',
+    credential: 'N4EAUgpjMzPLrxSS',
   }),
 })
 

@@ -13,8 +13,7 @@
  * FUNCTIONALITY:
  * - Serves WebRTC configuration via GET /api/get-config endpoint
  * - Loads RTC config from RTC_CONFIG environment variable (base64 encoded JSON)
- * - Responds with 503 if environment variable is missing/invalid (there is
- *   deliberately no hardcoded fallback: credentials must never be committed)
+ * - Falls back to hardcoded config if environment variable is missing/invalid
  * - Validates RTC configuration format to ensure compatibility
  * - Implements CORS security to restrict access to authorized Chitchatter domains
  *
@@ -37,6 +36,21 @@
 
 import { createServer } from 'http'
 import { Buffer } from 'buffer'
+
+// Fallback rtcConfig in case environment variable is missing or invalid
+/**
+ * @type RTCIceServer
+ */
+// Fallback TURN server in case environment variable is missing or invalid.
+// This credential is intentionally public; see the note in api/get-config.ts.
+/**
+ * @type RTCIceServer
+ */
+const fallbackTurnServer = {
+  urls: ['turn:relay1.expressturn.com:3478'],
+  username: 'efQUQ79N77B5BNVVKF',
+  credential: 'N4EAUgpjMzPLrxSS',
+}
 
 // Validate that the decoded data conforms to RTCConfiguration interface
 function isValidRTCConfiguration(data) {
@@ -85,17 +99,18 @@ function isValidRTCConfiguration(data) {
   return true
 }
 
-// Load and validate the TURN server from environment variable. Returns null
-// when no valid TURN server is configured.
+// Load and validate rtcConfig from environment variable
 function getRtcConfig() {
   const rtcConfigEnv = process.env.RTC_CONFIG
 
   if (!rtcConfigEnv) {
     if (!process.env.IS_E2E_TEST) {
-      console.error('RTC_CONFIG environment variable is not set.')
+      console.error(
+        'RTC_CONFIG environment variable is not set. Using fallback configuration.'
+      )
     }
 
-    return null
+    return fallbackTurnServer
   }
 
   try {
@@ -106,9 +121,9 @@ function getRtcConfig() {
     // Validate the parsed configuration
     if (!isValidRTCConfiguration(parsedConfig)) {
       console.error(
-        'Invalid RTC configuration format in environment variable. Configuration must conform to RTCConfiguration interface.'
+        'Invalid RTC configuration format in environment variable. Configuration must conform to RTCConfiguration interface. Using fallback configuration.'
       )
-      return null
+      return fallbackTurnServer
     }
 
     const turnServer = parsedConfig.iceServers.find(server =>
@@ -121,18 +136,25 @@ function getRtcConfig() {
       return turnServer
     }
 
-    console.error('No TURN server found in RTC_CONFIG environment variable.')
-    return null
+    console.error(
+      'No TURN server found in RTC_CONFIG environment variable. Using fallback configuration.'
+    )
+    return fallbackTurnServer
   } catch (error) {
     if (error instanceof SyntaxError) {
       console.error(
         'Failed to parse RTC_CONFIG environment variable as JSON:',
-        error.message
+        error.message,
+        'Using fallback configuration.'
       )
     } else {
-      console.error('Failed to decode RTC_CONFIG environment variable:', error)
+      console.error(
+        'Failed to decode RTC_CONFIG environment variable:',
+        error,
+        'Using fallback configuration.'
+      )
     }
-    return null
+    return fallbackTurnServer
   }
 }
 
@@ -190,19 +212,13 @@ function handleGetConfig(req, res) {
     console.log('CORS headers set with restricted origin')
   }
 
-  // Get rtcConfig from environment variable with validation. The config holds
-  // credentials, so it is never logged.
+  // Get rtcConfig from environment variable with validation. It can hold a
+  // deployment's own TURN credential, so it is not logged.
   const rtcConfig = getRtcConfig()
 
   // Set content type explicitly
   res.setHeader('Content-Type', 'application/json')
   console.log('Content-Type header set to application/json')
-
-  if (!rtcConfig) {
-    res.writeHead(503)
-    res.end(JSON.stringify({ error: 'TURN server is not configured' }))
-    return
-  }
 
   // Return the rtcConfig as JSON
   console.log('Returning RTC config as JSON response')

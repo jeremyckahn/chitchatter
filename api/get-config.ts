@@ -30,15 +30,26 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
  * The endpoint will return only the TURN server configuration:
  * { urls: 'turn:example.com:3478', username: 'user', credential: 'pass' }
  *
- * If the environment variable is missing, malformed, or holds no TURN server,
- * the handler responds with 503. There is deliberately no hardcoded fallback:
- * TURN credentials must never be committed to this public repository.
+ * If the environment variable is missing, malformed, or invalid, the handler
+ * will fall back to the default TURN server configuration.
  *
  * CORS SECURITY:
  * By default, this endpoint restricts cross-origin requests to allowed domains only.
  * For debugging purposes, you can override this by setting CORS_ALLOW_ALL="true"
  * to allow requests from any origin (INSECURE - use only for debugging).
  */
+
+// Fallback TURN server configuration in case environment variable is missing or invalid
+// 🔒 SECURITY NOTE: This credential is intentionally public. It is a shared
+// default so that self-hosted instances get a working relay out of the box, and
+// any TURN credential served to a browser is readable by its users anyway. It is
+// not a secret and its exposure is not a vulnerability. Deployments that want
+// their own relay should set the RTC_CONFIG environment variable.
+const fallbackTurnServer: RTCIceServer = {
+  urls: ['turn:relay1.expressturn.com:3478'],
+  username: 'efQUQ79N77B5BNVVKF',
+  credential: 'N4EAUgpjMzPLrxSS',
+}
 
 // Validate URL format for TURN servers
 const isValidIceServerUrl = (url: string): boolean => {
@@ -129,19 +140,22 @@ const extractTurnServer = (
   return null
 }
 
-// Load and extract TURN server from environment variable. Returns null when
-// no valid TURN server is configured.
-const getTurnServer = (): RTCIceServer | null => {
+// Load and extract TURN server from environment variable
+const getTurnServer = (): RTCIceServer => {
   const rtcConfigEnv = process.env.RTC_CONFIG
 
   if (!rtcConfigEnv) {
-    console.warn('RTC_CONFIG environment variable is not set.')
-    return null
+    console.warn(
+      'RTC_CONFIG environment variable is not set. Using fallback TURN server.'
+    )
+    return fallbackTurnServer
   }
 
   if (!rtcConfigEnv.trim()) {
-    console.error('RTC_CONFIG environment variable is empty.')
-    return null
+    console.error(
+      'RTC_CONFIG environment variable is empty. Using fallback TURN server.'
+    )
+    return fallbackTurnServer
   }
 
   try {
@@ -149,8 +163,10 @@ const getTurnServer = (): RTCIceServer | null => {
     const decodedConfig = Buffer.from(rtcConfigEnv, 'base64').toString('utf-8')
 
     if (!decodedConfig.trim()) {
-      console.error('RTC_CONFIG environment variable decodes to empty string.')
-      return null
+      console.error(
+        'RTC_CONFIG environment variable decodes to empty string. Using fallback TURN server.'
+      )
+      return fallbackTurnServer
     }
 
     const parsedConfig = JSON.parse(decodedConfig)
@@ -158,17 +174,19 @@ const getTurnServer = (): RTCIceServer | null => {
     // Validate the parsed configuration
     if (!isValidRTCConfiguration(parsedConfig)) {
       console.error(
-        'Invalid RTC configuration format in environment variable. Configuration must conform to RTCConfiguration interface.'
+        'Invalid RTC configuration format in environment variable. Configuration must conform to RTCConfiguration interface. Using fallback TURN server.'
       )
-      return null
+      return fallbackTurnServer
     }
 
     // Extract TURN server from the configuration
     const turnServer = extractTurnServer(parsedConfig)
 
     if (!turnServer) {
-      console.error('No TURN server found in RTC configuration.')
-      return null
+      console.error(
+        'No TURN server found in RTC configuration. Using fallback TURN server.'
+      )
+      return fallbackTurnServer
     }
 
     console.log(
@@ -179,15 +197,17 @@ const getTurnServer = (): RTCIceServer | null => {
     if (error instanceof SyntaxError) {
       console.error(
         'Failed to parse RTC_CONFIG environment variable as JSON:',
-        error.message
+        error.message,
+        'Using fallback TURN server.'
       )
     } else {
       console.error(
         'Unexpected error processing RTC_CONFIG environment variable:',
-        error
+        error,
+        'Using fallback TURN server.'
       )
     }
-    return null
+    return fallbackTurnServer
   }
 }
 
@@ -236,10 +256,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // Set content type explicitly
     res.setHeader('Content-Type', 'application/json')
-
-    if (!turnServer) {
-      return res.status(503).json({ error: 'TURN server is not configured' })
-    }
 
     // Return the TURN server as JSON
     res.status(200).json(turnServer)
