@@ -8,7 +8,7 @@ import { allowAdvancedRoomLinkSharing } from 'components/Shell/constants'
 import { ShellContext } from 'contexts/ShellContext'
 import { useDelayedFlag } from 'hooks/useDelayedFlag'
 import { useThrottledRoomMount } from 'hooks/useThrottledRoomMount'
-import { encryption } from 'core/crypto/Encryption'
+import { encryption, PrivateRoomCredentials } from 'core/crypto/Encryption'
 import { notification } from 'services/Notification'
 
 interface PrivateRoomProps {
@@ -68,13 +68,15 @@ function PrivateRoomContent({ roomId, userId }: PrivateRoomContentProps) {
   // Read once: the hash is cleared below, and must not be re-read (or
   // re-derived) on every render.
   const [linkParams] = useState(readRoomLinkParams)
-  const [secret, setSecret] = useState('')
+  const [credentials, setCredentials] = useState<PrivateRoomCredentials | null>(
+    null
+  )
   const [secretSource, setSecretSource] = useState(() =>
     initialSecretSource(linkParams)
   )
 
   const isResolvingLink =
-    secret.length === 0 && secretSource === RoomSecretSource.LINK
+    credentials === null && secretSource === RoomSecretSource.LINK
   const showJoiningLabel = useDelayedFlag(isResolvingLink)
 
   useEffect(() => {
@@ -109,17 +111,24 @@ function PrivateRoomContent({ roomId, userId }: PrivateRoomContentProps) {
 
         if (resolvedSecret === undefined) {
           setSecretSource(RoomSecretSource.INVALID_LINK)
-        } else {
-          setSecret(resolvedSecret)
+
+          return
         }
+
+        const resolvedCredentials =
+          await encryption.derivePrivateRoomCredentials(roomId, resolvedSecret)
+
+        if (!isCancelled) setCredentials(resolvedCredentials)
 
         return
       }
 
       if (pwd !== null && pwd.length > 0) {
         const derivedSecret = await encryption.encodePassword(roomId, pwd)
+        const derivedCredentials =
+          await encryption.derivePrivateRoomCredentials(roomId, derivedSecret)
 
-        if (!isCancelled) setSecret(derivedSecret)
+        if (!isCancelled) setCredentials(derivedCredentials)
       }
     }
 
@@ -136,15 +145,25 @@ function PrivateRoomContent({ roomId, userId }: PrivateRoomContentProps) {
   const handlePasswordEntered = async (password: string): Promise<void> => {
     if (password.length === 0) return
 
-    setSecret(await encryption.encodePassword(roomId, password))
+    const secret = await encryption.encodePassword(roomId, password)
+
+    setCredentials(
+      await encryption.derivePrivateRoomCredentials(roomId, secret)
+    )
   }
 
   if (!canMount) {
     return <WholePageLoading />
   }
 
-  if (secret.length > 0) {
-    return <Room userId={userId} roomId={roomId} password={secret} />
+  if (credentials !== null) {
+    return (
+      <Room
+        userId={userId}
+        roomId={roomId}
+        privateRoomCredentials={credentials}
+      />
+    )
   }
 
   if (isResolvingLink) {

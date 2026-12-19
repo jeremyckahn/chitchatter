@@ -6,7 +6,7 @@ import { RoomFileTransferContext } from 'contexts/RoomFileTransferContext'
 import { SettingsContext } from 'contexts/SettingsContext'
 import { ShellContext } from 'contexts/ShellContext'
 import { ChatRoomRegistry } from 'core/chat/ChatRoomRegistry'
-import { encryption } from 'core/crypto/Encryption'
+import { encryption, PrivateRoomCredentials } from 'core/crypto/Encryption'
 import { TrysteroTransport } from 'core/transport/TrysteroTransport'
 import { FileTransferService } from 'services/FileTransfer'
 import { mockEncryptionService } from 'test-utils/mocks/mockEncryptionService'
@@ -18,14 +18,15 @@ import { useRoom } from './useRoom'
 
 vi.mock('../../lib/Audio')
 
-const { trysteroLeave, hangingRescindAll, serviceRtcConfigs } = vi.hoisted(
-  () => ({
+const { trysteroLeave, trysteroJoins, hangingRescindAll, serviceRtcConfigs } =
+  vi.hoisted(() => ({
     trysteroLeave: vi.fn(async () => {}),
+    // Each room Trystero was asked to join, and the password it was keyed by.
+    trysteroJoins: [] as Array<{ roomId: string; password?: string }>,
     hangingRescindAll: { current: false },
     // The RTC configuration each service was built with, keyed by the service
     serviceRtcConfigs: new WeakMap<object, RTCConfiguration>(),
-  })
-)
+  }))
 
 /**
  * A file transfer whose teardown can be made to never settle, which is how
@@ -51,21 +52,25 @@ vi.mock('services/FileTransfer', () => ({
 }))
 
 vi.mock('@trystero-p2p/torrent', () => ({
-  joinRoom: () => ({
-    makeAction: () => ({
-      send: vi.fn(async () => {}),
-      onMessage: () => () => {},
-      onReceiveProgress: () => () => {},
-    }),
-    leave: trysteroLeave,
-    getSelf: async () => ({ peerId: 'self-peer-id' }),
-    getPeers: () => ({}),
-    addStream: async () => {},
-    removeStream: () => {},
-    onPeerJoin: () => () => {},
-    onPeerLeave: () => () => {},
-    onPeerStream: () => () => {},
-  }),
+  joinRoom: ({ password }: { password?: string }, roomId: string) => {
+    trysteroJoins.push({ roomId, password })
+
+    return {
+      makeAction: () => ({
+        send: vi.fn(async () => {}),
+        onMessage: () => () => {},
+        onReceiveProgress: () => () => {},
+      }),
+      leave: trysteroLeave,
+      getSelf: async () => ({ peerId: 'self-peer-id' }),
+      getPeers: () => ({}),
+      addStream: async () => {},
+      removeStream: () => {},
+      onPeerJoin: () => () => {},
+      onPeerLeave: () => () => {},
+      onPeerStream: () => () => {},
+    }
+  },
 }))
 
 const userSettingsStub = userSettingsContextStubFactory({ userId: 'self' })
@@ -118,13 +123,15 @@ const createWrapper = (
   return { Wrapper, handles, setPassword, registerGroupRoom }
 }
 
+const roomId = 'room-123'
+
 const renderRoom = ({
-  password,
+  privateRoomCredentials,
   targetPeerId,
   groupFileTransferService,
   rtcConfig = { iceServers: [] },
 }: {
-  password?: string
+  privateRoomCredentials?: PrivateRoomCredentials
   targetPeerId?: string
   groupFileTransferService?: FileTransferService
   rtcConfig?: RTCConfiguration
@@ -136,13 +143,14 @@ const renderRoom = ({
   const rendered = renderHook(
     () =>
       useRoom(
-        { appId: 'test', rtcConfig, password },
+        { appId: 'test', rtcConfig },
         {
-          roomId: 'room-123',
+          roomId,
           userId: 'self',
           publicKey: encryption.cryptoKeyStub,
           encryptionService: mockEncryptionService,
           targetPeerId,
+          privateRoomCredentials,
         }
       ),
     { wrapper: Wrapper }
@@ -154,6 +162,7 @@ const renderRoom = ({
 describe('useRoom', () => {
   beforeEach(() => {
     trysteroLeave.mockClear()
+    trysteroJoins.length = 0
     hangingRescindAll.current = false
   })
 
@@ -240,10 +249,57 @@ describe('useRoom', () => {
     expect(setPassword).not.toHaveBeenCalled()
   })
 
-  test('publishes the password of a group room', () => {
-    const { setPassword } = renderRoom({ password: 'secret' })
+  test('publishes the password of a group room', async () => {
+    const privateRoomCredentials =
+      await encryption.derivePrivateRoomCredentials(roomId, 'secret')
+    const { setPassword } = renderRoom({ privateRoomCredentials })
 
     expect(setPassword).toHaveBeenCalledWith('secret')
+  })
+
+  describe('transport room', () => {
+    test('joins a public room under its name, keyed by its name', () => {
+      renderRoom()
+
+      expect(trysteroJoins).toEqual([{ roomId, password: roomId }])
+    })
+
+    // Regression: a private room announced under its bare name. Trystero
+    // derives the tracker identifier from the room ID alone, so anybody with
+    // the link but not the password could find the room on a public tracker
+    // and watch who came and went.
+    test('joins a private room under the room ID derived from its secret', async () => {
+      const privateRoomCredentials =
+        await encryption.derivePrivateRoomCredentials(roomId, 'secret')
+
+      renderRoom({ privateRoomCredentials })
+
+      expect(trysteroJoins).toEqual([
+        {
+          roomId: privateRoomCredentials.transportRoomId,
+          password: 'secret',
+        },
+      ])
+      expect(itemAt(trysteroJoins, 0).roomId).not.toBe(roomId)
+    })
+
+    test('joins the same private room under different IDs for different passwords', async () => {
+      const first = await encryption.derivePrivateRoomCredentials(
+        roomId,
+        'secret'
+      )
+      const second = await encryption.derivePrivateRoomCredentials(
+        roomId,
+        'other-secret'
+      )
+
+      renderRoom({ privateRoomCredentials: first }).unmount()
+      renderRoom({ privateRoomCredentials: second }).unmount()
+
+      const [firstJoin, secondJoin] = trysteroJoins
+
+      expect(firstJoin?.roomId).not.toBe(secondJoin?.roomId)
+    })
   })
 
   describe('file transfer', () => {
