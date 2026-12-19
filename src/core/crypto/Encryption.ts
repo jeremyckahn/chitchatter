@@ -44,6 +44,37 @@ const roomSecretVersionSeparator = '.'
 const base64Sha256Pattern = /^[A-Za-z0-9+/]{43}=$/
 
 /**
+ * Domain separation for {@link EncryptionService.derivePrivateRoomCredentials},
+ * so that the transport room ID can never collide with any other value derived
+ * from the same secret.
+ */
+const transportRoomIdDomain = 'chitchatter:transport-room-id:v1'
+
+declare const privateRoomCredentialsBrand: unique symbol
+
+/**
+ * What a private room joins the transport with: the secret that encrypts its
+ * signalling, and the room ID it announces under on the public trackers.
+ *
+ * The transport room ID is derived from the secret, so that somebody who has
+ * the room's link but not its password cannot find the room on a tracker and
+ * watch who comes and goes. Only
+ * {@link EncryptionService.derivePrivateRoomCredentials} creates one, which is
+ * what keeps a private room from being joined under its bare name, or with a
+ * room ID that belongs to a different secret.
+ */
+export type PrivateRoomCredentials = {
+  readonly secret: string
+  readonly transportRoomId: string
+  readonly [privateRoomCredentialsBrand]: true
+}
+
+const bufferToHex = (buffer: ArrayBuffer): string =>
+  Array.from(new Uint8Array(buffer), byte =>
+    byte.toString(16).padStart(2, '0')
+  ).join('')
+
+/**
  * Identifies which derivation produced a serialized room secret, or returns
  * `undefined` when the value is not a well-formed secret of any version.
  */
@@ -138,6 +169,48 @@ export class EncryptionService {
       case undefined:
         return undefined
     }
+  }
+
+  /**
+   * Pairs a private room's secret with the room ID the transport announces
+   * under: `hex(SHA-256(JSON([domain, roomId, secret])))`.
+   *
+   * Trystero derives a room's tracker identifier from the app ID and the room
+   * ID alone. The password only encrypts the signalling. Announcing under the
+   * bare room name would let anybody holding the link find a private room's
+   * swarm and see when it is in use and by how many peers. It would also put a
+   * private room in the same swarm as the public room of the same name.
+   *
+   * A single hash is enough: `secret` is already the PBKDF2 output of
+   * {@link encodePassword}, so this gives an offline guesser nothing cheaper
+   * than the encrypted offers the trackers already relay.
+   *
+   * Rejects anything but a current (v2) secret. An empty secret in particular
+   * would make Trystero fall back to a signalling key derived from the app ID
+   * and room ID alone, so a value of this type always carries a real one.
+   */
+  derivePrivateRoomCredentials = async (
+    roomId: string,
+    secret: string
+  ): Promise<PrivateRoomCredentials> => {
+    if (getRoomSecretVersion(secret) !== RoomSecretVersion.V2) {
+      throw new TypeError(
+        'A private room can only be joined with a current (v2) room secret'
+      )
+    }
+
+    const data = new TextEncoder().encode(
+      JSON.stringify([transportRoomIdDomain, roomId, secret])
+    )
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', data)
+
+    // Sound: this method is the brand's only constructor, `secret` was checked
+    // above to be a v2 secret, and the transport room ID it pairs with it is
+    // the one derived from it just above.
+    return {
+      secret,
+      transportRoomId: bufferToHex(digest),
+    } as PrivateRoomCredentials
   }
 
   /**

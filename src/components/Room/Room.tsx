@@ -16,7 +16,7 @@ import { SettingsContext } from 'contexts/SettingsContext'
 import { ShellContext } from 'contexts/ShellContext'
 import { useTurnConfig } from 'hooks/useTurnConfig'
 import { time } from 'core/lib/Time'
-import { encryption } from 'core/crypto/Encryption'
+import { encryption, PrivateRoomCredentials } from 'core/crypto/Encryption'
 
 import { RoomAudioControls } from './RoomAudioControls'
 import { RoomFileUploadControls } from './RoomFileUploadControls'
@@ -30,7 +30,8 @@ import { useRoom } from './useRoom'
 export interface RoomProps {
   appId?: string
   getUuid?: typeof uuid
-  password?: string
+  /** Present for a private room. */
+  privateRoomCredentials?: PrivateRoomCredentials
   roomId: string
   userId: string
   encryptionService?: typeof encryption
@@ -48,7 +49,7 @@ const RoomCore = ({
   encryptionService = encryption,
   timeService = time,
   roomId,
-  password,
+  privateRoomCredentials,
   userId,
   targetPeerId,
   turnConfig,
@@ -99,7 +100,6 @@ const RoomCore = ({
     {
       appId,
       relayConfig,
-      password,
       rtcConfig,
     },
     {
@@ -110,6 +110,7 @@ const RoomCore = ({
       encryptionService,
       timeService,
       targetPeerId,
+      privateRoomCredentials,
     }
   )
 

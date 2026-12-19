@@ -3,13 +3,21 @@ import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { encryption } from 'core/crypto/Encryption'
+import { encryption, PrivateRoomCredentials } from 'core/crypto/Encryption'
 
 import { invalidLinkNotice, PrivateRoom } from './PrivateRoom'
 
 vi.mock('components/Room', () => ({
-  Room: ({ roomId, password }: { roomId: string; password?: string }) => (
-    <div data-testid="room">{`${roomId}|${password ?? ''}`}</div>
+  Room: ({
+    roomId,
+    privateRoomCredentials,
+  }: {
+    roomId: string
+    privateRoomCredentials?: PrivateRoomCredentials
+  }) => (
+    <div data-testid="room">
+      {`${roomId}|${privateRoomCredentials?.secret ?? ''}|${privateRoomCredentials?.transportRoomId ?? ''}`}
+    </div>
   ),
 }))
 
@@ -60,9 +68,19 @@ const renderPrivateRoomWithNavigation = (initialRoomId: string, hash = '') => {
   )
 }
 
+/**
+ * Asserts the room was joined with `secret`, and under the transport room ID
+ * derived from it rather than under the room's bare name.
+ */
 const expectRoomJoinedWith = async (secret: string) => {
+  const { transportRoomId } = await encryption.derivePrivateRoomCredentials(
+    roomId,
+    secret
+  )
+
+  expect(transportRoomId).not.toBe(roomId)
   expect(await screen.findByTestId('room')).toHaveTextContent(
-    `${roomId}|${secret}`
+    `${roomId}|${secret}|${transportRoomId}`
   )
 }
 

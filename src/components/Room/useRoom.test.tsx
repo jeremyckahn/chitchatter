@@ -6,7 +6,7 @@ import { RoomFileTransferContext } from 'contexts/RoomFileTransferContext'
 import { SettingsContext } from 'contexts/SettingsContext'
 import { ShellContext } from 'contexts/ShellContext'
 import { ChatRoomRegistry } from 'core/chat/ChatRoomRegistry'
-import { encryption } from 'core/crypto/Encryption'
+import { encryption, PrivateRoomCredentials } from 'core/crypto/Encryption'
 import { TrysteroTransport } from 'core/transport/TrysteroTransport'
 import { FileTransferService } from 'services/FileTransfer'
 import { mockEncryptionService } from 'test-utils/mocks/mockEncryptionService'
@@ -18,14 +18,15 @@ import { useRoom } from './useRoom'
 
 vi.mock('../../lib/Audio')
 
-const { trysteroLeave, hangingRescindAll, serviceRtcConfigs } = vi.hoisted(
-  () => ({
+const { trysteroLeave, trysteroJoins, hangingRescindAll, serviceRtcConfigs } =
+  vi.hoisted(() => ({
     trysteroLeave: vi.fn(async () => {}),
+    // Each room Trystero was asked to join, and the password it was keyed by.
+    trysteroJoins: [] as Array<{ roomId: string; password?: string }>,
     hangingRescindAll: { current: false },
     // The RTC configuration each service was built with, keyed by the service
     serviceRtcConfigs: new WeakMap<object, RTCConfiguration>(),
-  })
-)
+  }))
 
 /**
  * A file transfer whose teardown can be made to never settle, which is how
@@ -51,21 +52,25 @@ vi.mock('services/FileTransfer', () => ({
 }))
 
 vi.mock('@trystero-p2p/torrent', () => ({
-  joinRoom: () => ({
-    makeAction: () => ({
-      send: vi.fn(async () => {}),
-      onMessage: () => () => {},
-      onReceiveProgress: () => () => {},
-    }),
-    leave: trysteroLeave,
-    getSelf: async () => ({ peerId: 'self-peer-id' }),
-    getPeers: () => ({}),
-    addStream: async () => {},
-    removeStream: () => {},
-    onPeerJoin: () => () => {},
-    onPeerLeave: () => () => {},
-    onPeerStream: () => () => {},
-  }),
+  joinRoom: ({ password }: { password?: string }, roomId: string) => {
+    trysteroJoins.push({ roomId, password })
+
+    return {
+      makeAction: () => ({
+        send: vi.fn(async () => {}),
+        onMessage: () => () => {},
+        onReceiveProgress: () => () => {},
+      }),
+      leave: trysteroLeave,
+      getSelf: async () => ({ peerId: 'self-peer-id' }),
+      getPeers: () => ({}),
+      addStream: async () => {},
+      removeStream: () => {},
+      onPeerJoin: () => () => {},
+      onPeerLeave: () => () => {},
+      onPeerStream: () => () => {},
+    }
+  },
 }))
 
 const userSettingsStub = userSettingsContextStubFactory({ userId: 'self' })
@@ -75,10 +80,12 @@ const userSettingsStub = userSettingsContextStubFactory({ userId: 'self' })
  * one room's transport cannot leak into the next.
  *
  * `groupFileTransferService` is what `Shell` provides around the peer list,
- * which is where a direct-message room is rendered.
+ * which is where a direct-message room is rendered, and `groupTransport` is
+ * the transport the group room has already put in `transportRef` by then.
  */
 const createWrapper = (
-  groupFileTransferService: FileTransferService | null = null
+  groupFileTransferService: FileTransferService | null = null,
+  groupTransport: TrysteroTransport | null = null
 ) => {
   const setPassword = vi.fn()
   const registerGroupRoom = vi.fn()
@@ -88,7 +95,7 @@ const createWrapper = (
 
   const Wrapper = ({ children }: PropsWithChildren) => {
     const shellDefaults = useContext(ShellContext)
-    const transportRef = useRef<TrysteroTransport | null>(null)
+    const transportRef = useRef<TrysteroTransport | null>(groupTransport)
     const [chatRoomRegistry] = useState(() => new ChatRoomRegistry())
 
     handles.transportRef = transportRef
@@ -118,31 +125,45 @@ const createWrapper = (
   return { Wrapper, handles, setPassword, registerGroupRoom }
 }
 
+const roomId = 'room-123'
+
+/** The transport a joined group room holds, for a direct-message room to ride. */
+const createGroupTransport = () =>
+  new TrysteroTransport({ appId: 'test' }, roomId)
+
+// Well-formed v2 room secrets, as `EncryptionService.encodePassword` makes.
+const secret = `v2.${'A'.repeat(43)}=`
+const otherSecret = `v2.${'B'.repeat(43)}=`
+
 const renderRoom = ({
-  password,
+  privateRoomCredentials,
   targetPeerId,
   groupFileTransferService,
+  groupTransport,
   rtcConfig = { iceServers: [] },
 }: {
-  password?: string
+  privateRoomCredentials?: PrivateRoomCredentials
   targetPeerId?: string
   groupFileTransferService?: FileTransferService
+  groupTransport?: TrysteroTransport
   rtcConfig?: RTCConfiguration
 } = {}) => {
   const { Wrapper, handles, setPassword, registerGroupRoom } = createWrapper(
-    groupFileTransferService
+    groupFileTransferService,
+    groupTransport
   )
 
   const rendered = renderHook(
     () =>
       useRoom(
-        { appId: 'test', rtcConfig, password },
+        { appId: 'test', rtcConfig },
         {
-          roomId: 'room-123',
+          roomId,
           userId: 'self',
           publicKey: encryption.cryptoKeyStub,
           encryptionService: mockEncryptionService,
           targetPeerId,
+          privateRoomCredentials,
         }
       ),
     { wrapper: Wrapper }
@@ -154,6 +175,7 @@ const renderRoom = ({
 describe('useRoom', () => {
   beforeEach(() => {
     trysteroLeave.mockClear()
+    trysteroJoins.length = 0
     hangingRescindAll.current = false
   })
 
@@ -231,6 +253,7 @@ describe('useRoom', () => {
     const { setPassword, unmount } = renderRoom({
       targetPeerId: 'peer-1',
       groupFileTransferService: new FileTransferService({}),
+      groupTransport: createGroupTransport(),
     })
 
     expect(setPassword).not.toHaveBeenCalled()
@@ -240,10 +263,87 @@ describe('useRoom', () => {
     expect(setPassword).not.toHaveBeenCalled()
   })
 
-  test('publishes the password of a group room', () => {
-    const { setPassword } = renderRoom({ password: 'secret' })
+  test('publishes the password of a group room', async () => {
+    const privateRoomCredentials =
+      await encryption.derivePrivateRoomCredentials(roomId, secret)
+    const { setPassword } = renderRoom({ privateRoomCredentials })
 
-    expect(setPassword).toHaveBeenCalledWith('secret')
+    expect(setPassword).toHaveBeenCalledWith(secret)
+  })
+
+  describe('transport room', () => {
+    test('joins a public room under its name, keyed by its name', () => {
+      renderRoom()
+
+      expect(trysteroJoins).toEqual([{ roomId, password: roomId }])
+    })
+
+    // Regression: a private room announced under its bare name. Trystero
+    // derives the tracker identifier from the room ID alone, so anybody with
+    // the link but not the password could find the room on a public tracker
+    // and watch who came and went.
+    test('joins a private room under the room ID derived from its secret', async () => {
+      const privateRoomCredentials =
+        await encryption.derivePrivateRoomCredentials(roomId, secret)
+
+      renderRoom({ privateRoomCredentials })
+
+      expect(trysteroJoins).toEqual([
+        {
+          roomId: privateRoomCredentials.transportRoomId,
+          password: secret,
+        },
+      ])
+      expect(itemAt(trysteroJoins, 0).roomId).not.toBe(roomId)
+    })
+
+    test('joins the same private room under different IDs for different passwords', async () => {
+      const first = await encryption.derivePrivateRoomCredentials(
+        roomId,
+        secret
+      )
+      const second = await encryption.derivePrivateRoomCredentials(
+        roomId,
+        otherSecret
+      )
+
+      renderRoom({ privateRoomCredentials: first }).unmount()
+      renderRoom({ privateRoomCredentials: second }).unmount()
+
+      const [firstJoin, secondJoin] = trysteroJoins
+
+      expect(firstJoin?.roomId).not.toBe(secondJoin?.roomId)
+    })
+
+    test("a direct-message room rides the group room's transport", () => {
+      const groupTransport = createGroupTransport()
+
+      trysteroJoins.length = 0
+
+      const { result } = renderRoom({
+        targetPeerId: 'peer-1',
+        groupFileTransferService: new FileTransferService({}),
+        groupTransport,
+      })
+
+      expect(result.current.peerRoom).toBe(groupTransport)
+      expect(trysteroJoins).toEqual([])
+    })
+
+    // Regression: a direct-message room that found no group transport built
+    // its own. It has no credentials, so in a private room that announced
+    // under the bare room name, keyed by that name.
+    test('a direct-message room refuses to join a room of its own', () => {
+      expect(() =>
+        withoutUncaughtErrorReports(() =>
+          renderRoom({
+            targetPeerId: 'peer-1',
+            groupFileTransferService: new FileTransferService({}),
+          })
+        )
+      ).toThrow(/without the group room's transport/)
+      expect(trysteroJoins).toEqual([])
+    })
   })
 
   describe('file transfer', () => {
@@ -305,6 +405,7 @@ describe('useRoom', () => {
       const { result, registerGroupRoom } = renderRoom({
         targetPeerId: 'peer-1',
         groupFileTransferService,
+        groupTransport: createGroupTransport(),
       })
 
       expect(result.current.fileTransferService).toBe(groupFileTransferService)
@@ -329,7 +430,10 @@ describe('useRoom', () => {
     // than the one that `ChatRoom` offers and rescinds through.
     test('a remounted direct-message room is bound to the service its reused ChatRoom offers through', async () => {
       const groupFileTransferService = new FileTransferService({})
-      const { Wrapper } = createWrapper(groupFileTransferService)
+      const { Wrapper } = createWrapper(
+        groupFileTransferService,
+        createGroupTransport()
+      )
       const mounts: ReturnType<typeof useRoom>[] = []
 
       const DirectMessageRoom = () => {

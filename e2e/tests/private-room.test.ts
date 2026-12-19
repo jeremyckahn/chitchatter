@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { Browser, BrowserContext, Page, expect, test } from '@playwright/test'
 
 import { getMessageInput } from '../helpers/test-helpers'
+import type {
+  countSwarmPeers,
+  getPrivateTransportRoomId,
+} from '../helpers/tracker-observer.browser'
 
 /**
  * Private rooms derive their secret from the password with a deliberately slow
@@ -71,6 +75,50 @@ const legacyRoomSecret = (
     },
     [roomId, roomPassword] as const
   )
+
+type TrackerObserverModule = {
+  countSwarmPeers: typeof countSwarmPeers
+  getPrivateTransportRoomId: typeof getPrivateTransportRoomId
+}
+
+/**
+ * Asks the tracker, as an outsider who knows `roomId` and nothing else, how
+ * many peers are in the swarm the room name maps to, and how many are in the
+ * swarm the app announces the private room under. The second count is the
+ * control: it shows the observer derives info hashes as Trystero does, so an
+ * empty first count means the room is not there rather than a broken probe.
+ */
+const observeTrackerSwarms = async (
+  browser: Browser,
+  contexts: BrowserContext[],
+  roomId: string,
+  roomPassword: string
+): Promise<{ underRoomName: number; underTransportRoomId: number }> => {
+  const observer = await newPeer(browser, contexts)
+
+  // Any same-origin page can import the app's source through Vite. This blank
+  // one exists for the hostile-peer helpers, and serves here for the same
+  // reason: it does not boot a copy of the app.
+  await observer.goto('/e2e/helpers/hostile-peer.html')
+
+  return observer.evaluate(
+    async ([modulePath, room, secret]) => {
+      const module: TrackerObserverModule = await import(
+        /* @vite-ignore */ new URL(modulePath, window.location.href).href
+      )
+      const transportRoomId = await module.getPrivateTransportRoomId(
+        room,
+        secret
+      )
+
+      return {
+        underRoomName: await module.countSwarmPeers(room),
+        underTransportRoomId: await module.countSwarmPeers(transportRoomId),
+      }
+    },
+    ['/e2e/helpers/tracker-observer.browser.ts', roomId, roomPassword] as const
+  )
+}
 
 const roomLink = (roomId: string, hashParams?: Record<string, string>) =>
   hashParams === undefined
@@ -340,6 +388,27 @@ test.describe('Private rooms', () => {
   // 0.26 as well, so besides checking that no message crosses, this checks
   // the cause: once Alice is in the private room, no WebRTC connection of
   // hers is still up.
+  // Regression: a private room announced under its bare name, and Trystero
+  // derives the tracker identifier from the room ID alone. Anybody holding the
+  // link but not the password could find the room's swarm on a public tracker
+  // and watch who came and went.
+  test('a private room cannot be found on the tracker without its password', async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000)
+    const roomId = `e2e-${randomUUID()}`
+    const alice = await newPeer(browser, contexts)
+    const bob = await newPeer(browser, contexts)
+
+    await joinWithPassword(alice, roomId, password)
+    await joinWithPassword(bob, roomId, password)
+    await expectConnected(alice, bob)
+
+    expect(
+      await observeTrackerSwarms(browser, contexts, roomId, password)
+    ).toEqual({ underRoomName: 0, underTransportRoomId: 2 })
+  })
+
   test('a peer left in a public room cannot reach the private room of the same name', async ({
     browser,
   }) => {

@@ -289,6 +289,68 @@ describe('EncryptionService', () => {
     })
   })
 
+  describe('derivePrivateRoomCredentials', () => {
+    // Computed independently:
+    //   sha256(json.dumps(['chitchatter:transport-room-id:v1', roomId, secret],
+    //                     separators=(',', ':'))).hexdigest()
+    const expectedTransportRoomId =
+      '545a41deeb553ece6fd9002692205feda5a1423e6965bb55bc61b0d74ceec7f0'
+
+    it('derives the transport room ID from the room ID and secret', async () => {
+      expect(
+        await service.derivePrivateRoomCredentials(roomId, expectedSecret)
+      ).toEqual({
+        secret: expectedSecret,
+        transportRoomId: expectedTransportRoomId,
+      })
+    })
+
+    it('derives different transport room IDs for different secrets', async () => {
+      // Regression: a private room announced under its bare name, so anybody
+      // holding the link but not the password could find its tracker swarm
+      // and watch its activity.
+      const other = await service.derivePrivateRoomCredentials(
+        roomId,
+        await service.encodePassword(roomId, 'sunshine43')
+      )
+
+      expect(other.transportRoomId).not.toBe(expectedTransportRoomId)
+    })
+
+    it('derives different transport room IDs for different rooms', async () => {
+      const other = await service.derivePrivateRoomCredentials(
+        'other-room',
+        expectedSecret
+      )
+
+      expect(other.transportRoomId).not.toBe(expectedTransportRoomId)
+    })
+
+    it('never announces under the bare room name or reveals the secret', async () => {
+      const { transportRoomId } = await service.derivePrivateRoomCredentials(
+        roomId,
+        expectedSecret
+      )
+
+      expect(transportRoomId).not.toBe(roomId)
+      expect(transportRoomId).not.toContain(roomId)
+      expect(transportRoomId).not.toContain(expectedSecret)
+    })
+
+    it.each([
+      // Trystero falls back to a signalling key derived from public values
+      // when the password is empty, so this one matters most.
+      ['an empty secret', ''],
+      ['a raw password', password],
+      ['a legacy (v1) secret', legacySecret],
+      ['a truncated v2 secret', expectedSecret.slice(0, 20)],
+    ])('rejects %s', async (_description, secret) => {
+      await expect(
+        service.derivePrivateRoomCredentials(roomId, secret)
+      ).rejects.toThrow(TypeError)
+    })
+  })
+
   describe('getRoomSecretVersion', () => {
     it('identifies a v1 secret', () => {
       expect(getRoomSecretVersion(legacySecret)).toBe(RoomSecretVersion.V1)

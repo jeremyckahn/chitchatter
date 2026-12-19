@@ -4,7 +4,7 @@ import { v4 as uuid } from 'uuid'
 import { consoleLogger, createWebAdapters } from 'adapters/web'
 import { ChatRoom } from 'core/chat/ChatRoom'
 import { FileHandle } from 'core/chat/fileOffers'
-import { encryption } from 'core/crypto/Encryption'
+import { encryption, PrivateRoomCredentials } from 'core/crypto/Encryption'
 import { RoomConfig, TrysteroTransport } from 'core/transport/TrysteroTransport'
 import { RoomContextProps } from 'contexts/RoomContext'
 import { RoomFileTransferContext } from 'contexts/RoomFileTransferContext'
@@ -29,6 +29,11 @@ interface UseRoomConfig {
   encryptionService?: typeof encryption
   timeService?: typeof time
   targetPeerId?: string | null
+  /**
+   * Present for a private room. A public room joins the transport under its
+   * own name, with the name as the signalling key.
+   */
+  privateRoomCredentials?: PrivateRoomCredentials
 }
 
 /**
@@ -39,7 +44,9 @@ interface UseRoomConfig {
  * hand the presentation concerns to `useChatRoomNotifications`.
  */
 export const useRoom = (
-  { password, ...roomConfig }: RoomConfig,
+  // The password comes from `privateRoomCredentials` instead, so that it can
+  // never be passed without the transport room ID that belongs to it.
+  roomConfig: Omit<RoomConfig, 'password'>,
   {
     roomId,
     userId,
@@ -48,8 +55,11 @@ export const useRoom = (
     getUuid = uuid,
     encryptionService = encryption,
     timeService = time,
+    privateRoomCredentials,
   }: UseRoomConfig
 ) => {
+  const password = privateRoomCredentials?.secret
+
   const {
     setRoomId,
     setPassword,
@@ -98,14 +108,30 @@ export const useRoom = (
 
   // A direct-message room rides the group room's existing transport under a
   // separate action namespace, rather than joining the room a second time.
-  const [transport] = useState(
-    () =>
-      transportRef.current ??
-      new TrysteroTransport(
-        { password: password ?? roomId, ...roomConfig },
-        roomId
+  //
+  // A private room announces under the room ID derived from its secret, not
+  // its name: see `EncryptionService.derivePrivateRoomCredentials`.
+  const [transport] = useState(() => {
+    if (transportRef.current) return transportRef.current
+
+    // A direct-message room has no credentials of its own, so a transport it
+    // built would announce a private room under its bare name, keyed by that
+    // name: the leak the derived room ID exists to close. The group room
+    // registers its file transfer service and its transport together and
+    // releases them together, so this only fires in the same moment as the
+    // file transfer check above, and the peer list's error boundary contains
+    // it.
+    if (isDirectMessageRoom) {
+      throw new Error(
+        "A direct-message room was rendered without the group room's transport. Render it only while the group room it belongs to is joined."
       )
-  )
+    }
+
+    return new TrysteroTransport(
+      { ...roomConfig, password: password ?? roomId },
+      privateRoomCredentials?.transportRoomId ?? roomId
+    )
+  })
 
   transportRef.current = transport
 
