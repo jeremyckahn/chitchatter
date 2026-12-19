@@ -80,10 +80,12 @@ const userSettingsStub = userSettingsContextStubFactory({ userId: 'self' })
  * one room's transport cannot leak into the next.
  *
  * `groupFileTransferService` is what `Shell` provides around the peer list,
- * which is where a direct-message room is rendered.
+ * which is where a direct-message room is rendered, and `groupTransport` is
+ * the transport the group room has already put in `transportRef` by then.
  */
 const createWrapper = (
-  groupFileTransferService: FileTransferService | null = null
+  groupFileTransferService: FileTransferService | null = null,
+  groupTransport: TrysteroTransport | null = null
 ) => {
   const setPassword = vi.fn()
   const registerGroupRoom = vi.fn()
@@ -93,7 +95,7 @@ const createWrapper = (
 
   const Wrapper = ({ children }: PropsWithChildren) => {
     const shellDefaults = useContext(ShellContext)
-    const transportRef = useRef<TrysteroTransport | null>(null)
+    const transportRef = useRef<TrysteroTransport | null>(groupTransport)
     const [chatRoomRegistry] = useState(() => new ChatRoomRegistry())
 
     handles.transportRef = transportRef
@@ -125,6 +127,10 @@ const createWrapper = (
 
 const roomId = 'room-123'
 
+/** The transport a joined group room holds, for a direct-message room to ride. */
+const createGroupTransport = () =>
+  new TrysteroTransport({ appId: 'test' }, roomId)
+
 // Well-formed v2 room secrets, as `EncryptionService.encodePassword` makes.
 const secret = `v2.${'A'.repeat(43)}=`
 const otherSecret = `v2.${'B'.repeat(43)}=`
@@ -133,15 +139,18 @@ const renderRoom = ({
   privateRoomCredentials,
   targetPeerId,
   groupFileTransferService,
+  groupTransport,
   rtcConfig = { iceServers: [] },
 }: {
   privateRoomCredentials?: PrivateRoomCredentials
   targetPeerId?: string
   groupFileTransferService?: FileTransferService
+  groupTransport?: TrysteroTransport
   rtcConfig?: RTCConfiguration
 } = {}) => {
   const { Wrapper, handles, setPassword, registerGroupRoom } = createWrapper(
-    groupFileTransferService
+    groupFileTransferService,
+    groupTransport
   )
 
   const rendered = renderHook(
@@ -244,6 +253,7 @@ describe('useRoom', () => {
     const { setPassword, unmount } = renderRoom({
       targetPeerId: 'peer-1',
       groupFileTransferService: new FileTransferService({}),
+      groupTransport: createGroupTransport(),
     })
 
     expect(setPassword).not.toHaveBeenCalled()
@@ -303,6 +313,36 @@ describe('useRoom', () => {
       const [firstJoin, secondJoin] = trysteroJoins
 
       expect(firstJoin?.roomId).not.toBe(secondJoin?.roomId)
+    })
+
+    test("a direct-message room rides the group room's transport", () => {
+      const groupTransport = createGroupTransport()
+
+      trysteroJoins.length = 0
+
+      const { result } = renderRoom({
+        targetPeerId: 'peer-1',
+        groupFileTransferService: new FileTransferService({}),
+        groupTransport,
+      })
+
+      expect(result.current.peerRoom).toBe(groupTransport)
+      expect(trysteroJoins).toEqual([])
+    })
+
+    // Regression: a direct-message room that found no group transport built
+    // its own. It has no credentials, so in a private room that announced
+    // under the bare room name, keyed by that name.
+    test('a direct-message room refuses to join a room of its own', () => {
+      expect(() =>
+        withoutUncaughtErrorReports(() =>
+          renderRoom({
+            targetPeerId: 'peer-1',
+            groupFileTransferService: new FileTransferService({}),
+          })
+        )
+      ).toThrow(/without the group room's transport/)
+      expect(trysteroJoins).toEqual([])
     })
   })
 
@@ -365,6 +405,7 @@ describe('useRoom', () => {
       const { result, registerGroupRoom } = renderRoom({
         targetPeerId: 'peer-1',
         groupFileTransferService,
+        groupTransport: createGroupTransport(),
       })
 
       expect(result.current.fileTransferService).toBe(groupFileTransferService)
@@ -389,7 +430,10 @@ describe('useRoom', () => {
     // than the one that `ChatRoom` offers and rescinds through.
     test('a remounted direct-message room is bound to the service its reused ChatRoom offers through', async () => {
       const groupFileTransferService = new FileTransferService({})
-      const { Wrapper } = createWrapper(groupFileTransferService)
+      const { Wrapper } = createWrapper(
+        groupFileTransferService,
+        createGroupTransport()
+      )
       const mounts: ReturnType<typeof useRoom>[] = []
 
       const DirectMessageRoom = () => {
