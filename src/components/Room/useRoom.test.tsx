@@ -125,6 +125,10 @@ const createWrapper = (
 
 const roomId = 'room-123'
 
+// Well-formed v2 room secrets, as `EncryptionService.encodePassword` makes.
+const secret = `v2.${'A'.repeat(43)}=`
+const otherSecret = `v2.${'B'.repeat(43)}=`
+
 const renderRoom = ({
   privateRoomCredentials,
   targetPeerId,
@@ -251,10 +255,10 @@ describe('useRoom', () => {
 
   test('publishes the password of a group room', async () => {
     const privateRoomCredentials =
-      await encryption.derivePrivateRoomCredentials(roomId, 'secret')
+      await encryption.derivePrivateRoomCredentials(roomId, secret)
     const { setPassword } = renderRoom({ privateRoomCredentials })
 
-    expect(setPassword).toHaveBeenCalledWith('secret')
+    expect(setPassword).toHaveBeenCalledWith(secret)
   })
 
   describe('transport room', () => {
@@ -270,14 +274,14 @@ describe('useRoom', () => {
     // and watch who came and went.
     test('joins a private room under the room ID derived from its secret', async () => {
       const privateRoomCredentials =
-        await encryption.derivePrivateRoomCredentials(roomId, 'secret')
+        await encryption.derivePrivateRoomCredentials(roomId, secret)
 
       renderRoom({ privateRoomCredentials })
 
       expect(trysteroJoins).toEqual([
         {
           roomId: privateRoomCredentials.transportRoomId,
-          password: 'secret',
+          password: secret,
         },
       ])
       expect(itemAt(trysteroJoins, 0).roomId).not.toBe(roomId)
@@ -286,11 +290,11 @@ describe('useRoom', () => {
     test('joins the same private room under different IDs for different passwords', async () => {
       const first = await encryption.derivePrivateRoomCredentials(
         roomId,
-        'secret'
+        secret
       )
       const second = await encryption.derivePrivateRoomCredentials(
         roomId,
-        'other-secret'
+        otherSecret
       )
 
       renderRoom({ privateRoomCredentials: first }).unmount()

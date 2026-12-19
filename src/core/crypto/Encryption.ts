@@ -184,18 +184,29 @@ export class EncryptionService {
    * A single hash is enough: `secret` is already the PBKDF2 output of
    * {@link encodePassword}, so this gives an offline guesser nothing cheaper
    * than the encrypted offers the trackers already relay.
+   *
+   * Rejects anything but a current (v2) secret. An empty secret in particular
+   * would make Trystero fall back to a signalling key derived from the app ID
+   * and room ID alone, so a value of this type always carries a real one.
    */
   derivePrivateRoomCredentials = async (
     roomId: string,
     secret: string
   ): Promise<PrivateRoomCredentials> => {
+    if (getRoomSecretVersion(secret) !== RoomSecretVersion.V2) {
+      throw new TypeError(
+        'A private room can only be joined with a current (v2) room secret'
+      )
+    }
+
     const data = new TextEncoder().encode(
       JSON.stringify([transportRoomIdDomain, roomId, secret])
     )
     const digest = await globalThis.crypto.subtle.digest('SHA-256', data)
 
-    // Sound: this method is the brand's only constructor, and the transport
-    // room ID it pairs with `secret` is the one derived from it just above.
+    // Sound: this method is the brand's only constructor, `secret` was checked
+    // above to be a v2 secret, and the transport room ID it pairs with it is
+    // the one derived from it just above.
     return {
       secret,
       transportRoomId: bufferToHex(digest),

@@ -337,12 +337,17 @@ describe('EncryptionService', () => {
       expect(transportRoomId).not.toContain(expectedSecret)
     })
 
-    it('keeps the room ID and secret apart', async () => {
-      // A plain concatenation would map both of these to the same input.
-      const first = await service.derivePrivateRoomCredentials('ab', 'c')
-      const second = await service.derivePrivateRoomCredentials('a', 'bc')
-
-      expect(first.transportRoomId).not.toBe(second.transportRoomId)
+    it.each([
+      // Trystero falls back to a signalling key derived from public values
+      // when the password is empty, so this one matters most.
+      ['an empty secret', ''],
+      ['a raw password', password],
+      ['a legacy (v1) secret', legacySecret],
+      ['a truncated v2 secret', expectedSecret.slice(0, 20)],
+    ])('rejects %s', async (_description, secret) => {
+      await expect(
+        service.derivePrivateRoomCredentials(roomId, secret)
+      ).rejects.toThrow(TypeError)
     })
   })
 
