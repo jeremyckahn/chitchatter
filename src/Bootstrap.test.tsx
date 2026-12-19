@@ -2,7 +2,8 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import persistedStorage from 'localforage'
 
-import { ColorMode } from 'core/models/settings'
+import { createMemoryStorage } from 'core/adapters/noop'
+import { ColorMode, UserSettings } from 'core/models/settings'
 import { QueryParamKeys } from 'models/shell'
 import { isPostMessageEvent, PostMessageEventName } from 'models/sdk'
 import { userSettingsStorageKey } from 'core/settings/SettingsManager'
@@ -13,6 +14,12 @@ import {
   mockSerializedPublicKey,
 } from 'test-utils/mocks/mockSerializationService'
 import { userSettingsStubFactory } from 'test-utils/stubs/userSettings'
+import * as settingsLocation from 'models/settingsLocation'
+import {
+  getEmbeddingSiteSettingsStorageKey,
+  getParentFrameOriginFromBrowser,
+  isFramedOnlyBySameOrigin,
+} from 'models/settingsLocation'
 
 import { DEFAULT_SOUND } from 'config/soundNames'
 
@@ -20,10 +27,28 @@ import Bootstrap, { BootstrapProps } from './Bootstrap'
 
 vi.mock('localforage')
 
+// jsdom cannot build a cross-origin frame tree, so the two functions that read
+// one are stood in for. By default they run for real; a test that needs a
+// particular frame tree sets their results.
+vi.mock('models/settingsLocation', async importOriginal => {
+  const actual = await importOriginal<typeof settingsLocation>()
+
+  return {
+    ...actual,
+    isFramedOnlyBySameOrigin: vi.fn(actual.isFramedOnlyBySameOrigin),
+    getParentFrameOriginFromBrowser: vi.fn(
+      actual.getParentFrameOriginFromBrowser
+    ),
+  }
+})
+
 const userSettingsStub = userSettingsStubFactory()
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Back to the real implementations, in case a test set a frame tree.
+  vi.mocked(isFramedOnlyBySameOrigin).mockReset()
+  vi.mocked(getParentFrameOriginFromBrowser).mockReset()
   window.history.replaceState({}, '', '/')
 })
 
@@ -85,12 +110,238 @@ test('reads, but never writes, persisted user settings when embedded', async () 
 
   await renderBootstrap()
 
-  // An embedded instance is a guest in someone else's page. It still reads its
-  // own settings — without them it would mint a new identity and keypair on
-  // every load of the host page — but the host's configuration is not the
+  // Not framed by another site, so this is the user's own profile, but an
+  // embedded instance applies its host's configuration, which is not the
   // user's own, so nothing it computes is saved.
   expect(persistedStorage.getItem).toHaveBeenCalledWith(userSettingsStorageKey)
   expect(persistedStorage.setItem).not.toHaveBeenCalled()
+})
+
+describe('where the profile lives', () => {
+  const hostOrigin = 'https://host.example'
+  const siteStorageKey = getEmbeddingSiteSettingsStorageKey(hostOrigin)
+
+  // The user's own profile, as saved by chitchatter.im in their own tab.
+  const ownSettings = userSettingsStubFactory({
+    userId: 'own-user',
+    customUsername: 'Alice',
+    colorMode: ColorMode.LIGHT,
+    playSoundOnNewMessage: false,
+  })
+
+  // A fresh identity, as Init generates on every load.
+  const freshSettings = userSettingsStub
+
+  // Backs the mocked localforage with a real store, so reads see what was
+  // saved before the app loaded.
+  const useStoredSettings = async (
+    storedSettings: ReadonlyMap<string, UserSettings>
+  ) => {
+    const storage = createMemoryStorage()
+
+    for (const [key, settings] of storedSettings) {
+      await storage.setItem(
+        key,
+        await mockSerialization.serializeUserSettings(settings)
+      )
+    }
+
+    vi.mocked(persistedStorage.getItem).mockImplementation(<T,>(key: string) =>
+      storage.getItem<T>(key)
+    )
+    vi.mocked(persistedStorage.setItem).mockImplementation(
+      <T,>(key: string, value: T) => storage.setItem(key, value)
+    )
+  }
+
+  const setFrameTree = ({
+    hasOnlySameOriginAncestors,
+    browserReportedParentOrigin,
+  }: {
+    hasOnlySameOriginAncestors: boolean
+    browserReportedParentOrigin: string | null
+  }) => {
+    vi.mocked(isFramedOnlyBySameOrigin).mockReturnValue(
+      hasOnlySameOriginAncestors
+    )
+    vi.mocked(getParentFrameOriginFromBrowser).mockReturnValue(
+      browserReportedParentOrigin
+    )
+  }
+
+  // Renders until the app shows `expectedUserId`, then returns the settings
+  // it settled on: the last it serialized, which it does to save them.
+  const renderAndGetSettings = async (expectedUserId: string) => {
+    const serializeSpy = vi.spyOn(mockSerialization, 'serializeUserSettings')
+
+    await renderBootstrap()
+    await screen.findAllByText(getPeerName(expectedUserId))
+
+    const lastCall = serializeSpy.mock.lastCall
+
+    if (lastCall === undefined) throw new Error('No settings were serialized')
+
+    return lastCall[0]
+  }
+
+  const setItemKeys = () =>
+    vi.mocked(persistedStorage.setItem).mock.calls.map(([key]) => key)
+
+  afterEach(() => {
+    vi.mocked(persistedStorage.getItem).mockReset()
+    vi.mocked(persistedStorage.setItem).mockReset()
+  })
+
+  describe('framed only by pages on its own origin', () => {
+    beforeEach(async () => {
+      setFrameTree({
+        hasOnlySameOriginAncestors: true,
+        browserReportedParentOrigin: null,
+      })
+      await useStoredSettings(new Map([[userSettingsStorageKey, ownSettings]]))
+    })
+
+    test("uses and saves the user's own profile", async () => {
+      const settings = await renderAndGetSettings(ownSettings.userId)
+
+      expect(settings).toMatchObject({
+        userId: ownSettings.userId,
+        customUsername: ownSettings.customUsername,
+      })
+      await waitFor(() => {
+        expect(setItemKeys()).toEqual([userSettingsStorageKey])
+      })
+    })
+
+    test("uses, but never writes, the user's own profile when embedded", async () => {
+      window.history.replaceState({}, '', `/?${QueryParamKeys.IS_EMBEDDED}`)
+
+      const settings = await renderAndGetSettings(ownSettings.userId)
+
+      expect(settings.customUsername).toBe(ownSettings.customUsername)
+      expect(persistedStorage.setItem).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('embedded by a site whose origin the browser reports', () => {
+    beforeEach(() => {
+      setFrameTree({
+        hasOnlySameOriginAncestors: false,
+        browserReportedParentOrigin: hostOrigin,
+      })
+      window.history.replaceState({}, '', `/?${QueryParamKeys.IS_EMBEDDED}`)
+    })
+
+    test("never takes the user's own identity", async () => {
+      await useStoredSettings(new Map([[userSettingsStorageKey, ownSettings]]))
+
+      const settings = await renderAndGetSettings(freshSettings.userId)
+
+      expect(settings.userId).toBe(freshSettings.userId)
+      expect(settings.customUsername).toBe('')
+    })
+
+    test("carries the user's own preferences over", async () => {
+      await useStoredSettings(new Map([[userSettingsStorageKey, ownSettings]]))
+
+      const settings = await renderAndGetSettings(freshSettings.userId)
+
+      expect(settings).toMatchObject({
+        colorMode: ownSettings.colorMode,
+        playSoundOnNewMessage: ownSettings.playSoundOnNewMessage,
+      })
+    })
+
+    test("saves to the site's profile and never to the user's own", async () => {
+      await useStoredSettings(new Map([[userSettingsStorageKey, ownSettings]]))
+
+      await renderAndGetSettings(freshSettings.userId)
+
+      await waitFor(() => {
+        expect(setItemKeys()).toEqual([siteStorageKey])
+      })
+    })
+
+    test("reuses the site's profile on a later visit", async () => {
+      const siteSettings = userSettingsStubFactory({
+        userId: 'site-user',
+        customUsername: 'Site name',
+        playSoundOnNewMessage: true,
+      })
+
+      await useStoredSettings(
+        new Map([
+          [userSettingsStorageKey, ownSettings],
+          [siteStorageKey, siteSettings],
+        ])
+      )
+
+      const settings = await renderAndGetSettings(siteSettings.userId)
+
+      // The site's own copy of a preference wins over the user's.
+      expect(settings).toMatchObject({
+        userId: siteSettings.userId,
+        customUsername: siteSettings.customUsername,
+        playSoundOnNewMessage: true,
+      })
+    })
+
+    test("never uses another site's profile", async () => {
+      await useStoredSettings(
+        new Map([
+          [userSettingsStorageKey, ownSettings],
+          [
+            getEmbeddingSiteSettingsStorageKey('https://other.example'),
+            userSettingsStubFactory({ userId: 'other-site-user' }),
+          ],
+        ])
+      )
+
+      const settings = await renderAndGetSettings(freshSettings.userId)
+
+      expect(settings.userId).toBe(freshSettings.userId)
+    })
+
+    test('treats a plain iframe without the embed param the same way', async () => {
+      window.history.replaceState({}, '', '/')
+      await useStoredSettings(new Map([[userSettingsStorageKey, ownSettings]]))
+
+      const settings = await renderAndGetSettings(freshSettings.userId)
+
+      expect(settings.customUsername).toBe('')
+      await waitFor(() => {
+        expect(setItemKeys()).toEqual([siteStorageKey])
+      })
+    })
+  })
+
+  describe('embedded by a site whose origin cannot be confirmed', () => {
+    beforeEach(async () => {
+      setFrameTree({
+        hasOnlySameOriginAncestors: false,
+        browserReportedParentOrigin: null,
+      })
+      window.history.replaceState({}, '', `/?${QueryParamKeys.IS_EMBEDDED}`)
+      await useStoredSettings(new Map([[userSettingsStorageKey, ownSettings]]))
+    })
+
+    test("uses a fresh identity with the user's own preferences", async () => {
+      const settings = await renderAndGetSettings(freshSettings.userId)
+
+      expect(settings).toMatchObject({
+        userId: freshSettings.userId,
+        customUsername: '',
+        colorMode: ownSettings.colorMode,
+        playSoundOnNewMessage: ownSettings.playSoundOnNewMessage,
+      })
+    })
+
+    test('saves nothing', async () => {
+      await renderAndGetSettings(freshSettings.userId)
+
+      expect(persistedStorage.setItem).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('SDK configuration', () => {
@@ -381,5 +632,63 @@ describe('SDK configuration', () => {
       userSettingsStorageKey,
       expect.objectContaining({ customUsername: 'Mallory' })
     )
+  })
+
+  describe('when the browser does not report the parent origin', () => {
+    beforeEach(() => {
+      vi.mocked(isFramedOnlyBySameOrigin).mockReturnValue(false)
+      vi.mocked(getParentFrameOriginFromBrowser).mockReturnValue(null)
+    })
+
+    test("keeps the site's profile under the origin the SDK handshake confirmed", async () => {
+      const parentWindow = createParentWindow()
+
+      vi.spyOn(window, 'parent', 'get').mockReturnValue(parentWindow)
+      window.history.replaceState({}, '', `/?${sdkQueryString}`)
+      respondToConfigRequests(parentWindow, {})
+
+      await renderBootstrap()
+
+      await waitFor(() => {
+        expect(persistedStorage.setItem).toHaveBeenCalledWith(
+          getEmbeddingSiteSettingsStorageKey(parentOrigin),
+          expect.anything()
+        )
+      })
+      expect(persistedStorage.setItem).not.toHaveBeenCalledWith(
+        userSettingsStorageKey,
+        expect.anything()
+      )
+    })
+
+    test('keeps nothing under a parentDomain the parent never confirms', async () => {
+      // A page can claim any parentDomain. If the page at that origin is not
+      // really the parent, the config request never reaches it, so no
+      // config arrives, and the claimed origin must not key a profile:
+      // otherwise any site could read another site's.
+      const parentWindow = createParentWindow()
+
+      vi.spyOn(window, 'parent', 'get').mockReturnValue(parentWindow)
+      vi.spyOn(parentWindow, 'postMessage').mockImplementation(() => {})
+      window.history.replaceState({}, '', `/?${sdkQueryString}`)
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {})
+
+      await renderBootstrap()
+
+      await waitFor(
+        () => {
+          expect(consoleErrorSpy).toHaveBeenCalledWith(
+            expect.stringContaining('could not be loaded'),
+            expect.anything()
+          )
+        },
+        { timeout: 5000 }
+      )
+      await screen.findAllByText(getPeerName(userSettingsStub.userId))
+
+      expect(persistedStorage.setItem).not.toHaveBeenCalled()
+    }, 10_000)
   })
 })
