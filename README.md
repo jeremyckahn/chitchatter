@@ -36,6 +36,10 @@ Chitchatter uses [Vite](https://vitejs.dev/). The secure networking and streamin
 
 - [![Known Vulnerabilities](https://snyk.io/test/github/jeremyckahn/chitchatter/badge.svg?targetFile=package.json)](https://snyk.io/test/github/jeremyckahn/chitchatter?targetFile=package.json)
 
+## Security audit
+
+Chitchatter was audited by [secur0.com](https://secur0.com), and all of the security issues that were discovered have been fixed.
+
 ## How to use it
 
 Open <https://chitchatter.im/> and join a room to start chatting with anyone else who is in the room. By default, room names are random [UUID](https://en.wikipedia.org/wiki/Universally_unique_identifier)s that are generated client-side. A more readable "Passphrase" option (four random words and a short random suffix) is also available. In either case, the room name is the only thing protecting a public room, so anyone who learns it can join; use a private room (which adds a password) for sensitive conversations. To privately communicate with someone, it is recommended to join one of these randomly-generated rooms and share the URL (via the "🔗" button at the top of the page) to whomever you wish to communicate with via a secure medium of your choosing (such as [Burner Note](https://burnernote.com/) or [Yopass](https://yopass.se/)). Your user name will be presented to you, and it would be good to share that with who you will be chatting with beforehand so they know they're talking to you.
