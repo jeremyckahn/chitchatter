@@ -32,7 +32,7 @@ export const Settings = ({ userId }: SettingsProps) => {
 
   const { setTitle, showAlert } = useContext(ShellContext)
   const { updateUserSettings, getUserSettings } = useContext(SettingsContext)
-  const { getPersistedStorage } = useContext(StorageContext)
+  const { deletePersistedSettings } = useContext(StorageContext)
   const [
     isDeleteSettingsConfirmDiaglogOpen,
     setIsDeleteSettingsConfirmDiaglogOpen,
@@ -45,8 +45,6 @@ export const Settings = ({ userId }: SettingsProps) => {
     autoLoadMedia,
     isEnhancedConnectivityEnabled,
   } = getUserSettings()
-
-  const persistedStorage = getPersistedStorage()
 
   useEffect(() => {
     ;(async () => {
@@ -113,7 +111,7 @@ export const Settings = ({ userId }: SettingsProps) => {
   }
 
   const handleDeleteSettingsConfirm = async () => {
-    await persistedStorage.clear()
+    await deletePersistedSettings()
     window.location.reload()
   }
 

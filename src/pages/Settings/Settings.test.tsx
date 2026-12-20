@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { SettingsContext } from 'contexts/SettingsContext'
 import { ShellContext } from 'contexts/ShellContext'
+import { StorageContext } from 'contexts/StorageContext'
 import { notification } from 'services/Notification'
 import { settings } from 'services/Settings'
 import { userSettingsContextStubFactory } from 'test-utils/stubs/settingsContext'
@@ -117,6 +118,42 @@ describe('Settings auto-load media', () => {
 
     await waitFor(() =>
       expect(updateUserSettings).toHaveBeenCalledWith({ autoLoadMedia: false })
+    )
+  })
+})
+
+describe('Settings profile deletion', () => {
+  beforeEach(() => {
+    vi.spyOn(notification, 'requestPermission').mockResolvedValue()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  test("deletes this instance's profile through the storage context", async () => {
+    // Bootstrap decides what "this instance's profile" is: on another site,
+    // only that site's, never the user's own. Settings must go through it
+    // rather than clearing storage itself.
+    // Never settles: once deleting finishes, Settings reloads the page, which
+    // jsdom cannot do.
+    const deletePersistedSettings = vi.fn(() => new Promise<void>(() => {}))
+    const storageValue = { deletePersistedSettings }
+
+    const { getByRole, findByRole } = render(
+      <StorageContext.Provider value={storageValue}>
+        <Settings userId="user-1" />
+      </StorageContext.Provider>,
+      { wrapper: Wrapper }
+    )
+
+    fireEvent.click(
+      getByRole('button', { name: 'Delete all data and restart' })
+    )
+    fireEvent.click(await findByRole('button', { name: 'Confirm' }))
+
+    await waitFor(() =>
+      expect(deletePersistedSettings).toHaveBeenCalledTimes(1)
     )
   })
 })

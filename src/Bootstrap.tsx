@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import localforage from 'localforage'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Navigate,
   Route,
@@ -23,9 +23,17 @@ import {
   PostMessageEvent,
   PostMessageEventName,
   SdkConfig,
+  withoutHostConfig,
 } from 'models/sdk'
 import { RouterType } from 'models/router'
 import { UserSettings } from 'core/models/settings'
+import {
+  deletePersistedSettings,
+  getParentFrameOriginFromBrowser,
+  isFramedOnlyBySameOrigin,
+  resolveSettingsLocation,
+} from 'models/settingsLocation'
+import { loadSettingsStore, SettingsStore } from 'models/settingsStore'
 import { QueryParamKeys } from 'models/shell'
 import { About } from 'pages/About'
 import { Disclaimer } from 'pages/Disclaimer'
@@ -34,7 +42,6 @@ import { PrivateRoom } from 'pages/PrivateRoom'
 import { PublicRoom } from 'pages/PublicRoom'
 import { Settings } from 'pages/Settings'
 import { serialization } from 'core/settings/serialization'
-import { SettingsManager } from 'core/settings/SettingsManager'
 import { createWebStorage } from 'adapters/web'
 import { routerType } from 'config/router'
 
@@ -106,6 +113,34 @@ const getConfigFromSdk = () => {
   })
 }
 
+/**
+ * Asks the parent frame for its SDK configuration, if the URL asks for it.
+ * `null` when it was not requested, could not be requested or did not arrive,
+ * with the reason logged.
+ */
+const requestSdkConfig = async (
+  queryParams: URLSearchParams
+): Promise<SdkConfig | null> => {
+  if (!queryParams.has(QueryParamKeys.GET_SDK_CONFIG)) return null
+
+  if (!isSdkConfigurable()) {
+    console.warn(
+      `Chitchatter configuration from the parent frame was not requested: ${QueryParamKeys.GET_SDK_CONFIG} only applies to a framed window with the ${QueryParamKeys.IS_EMBEDDED} query param`
+    )
+    return null
+  }
+
+  try {
+    return await getConfigFromSdk()
+  } catch (error) {
+    console.error(
+      'Chitchatter configuration from parent frame could not be loaded:',
+      error
+    )
+    return null
+  }
+}
+
 const Bootstrap = ({
   persistedStorage: persistedStorageProp = localforage.createInstance({
     name: 'chitchatter',
@@ -122,36 +157,36 @@ const Bootstrap = ({
 
   const [persistedStorage] = useState(persistedStorageProp)
   const [hasLoadedSettings, setHasLoadedSettings] = useState(false)
+  const [settingsStore, setSettingsStore] = useState<SettingsStore | null>(null)
   const [userSettings, setUserSettings] =
     useState<UserSettings>(initialUserSettings)
   const { userId } = userSettings
 
   const isEmbedded = queryParams.has(QueryParamKeys.IS_EMBEDDED)
 
-  const settingsManager = useMemo(() => {
-    const storage = createWebStorage(persistedStorageProp)
-
-    return new SettingsManager({
-      // An embedded instance is a guest in someone else's page, so it reads
-      // persisted settings — it still needs its own identity and keypair to
-      // survive a reload — but never writes them, since the host's
-      // configuration is not the user's own. Expressing that as a storage
-      // adapter whose writes go nowhere keeps the condition out of every save
-      // path.
-      storage: isEmbedded
-        ? {
-            ...storage,
-            setItem: <T,>(_key: string, value: T) => Promise.resolve(value),
-            removeItem: () => Promise.resolve(),
-          }
-        : storage,
-      serializationService,
-    })
-  }, [isEmbedded, persistedStorageProp, serializationService])
+  // What the host has configured through the SDK. Applied, but never saved:
+  // see withoutHostConfig.
+  const hostConfigRef = useRef<SdkConfig>({})
+  // The settings as last saved: a save takes back each setting the host set
+  // from here.
+  const savedSettingsRef = useRef<UserSettings>(initialUserSettings)
 
   const persistUserSettings = useCallback(
-    (newUserSettings: UserSettings) => settingsManager.save(newUserSettings),
-    [settingsManager]
+    async (newUserSettings: UserSettings) => {
+      // Nothing can change settings before they have loaded: the app renders
+      // only once they have.
+      if (settingsStore === null) return
+
+      const settingsToSave = withoutHostConfig(
+        newUserSettings,
+        hostConfigRef.current,
+        savedSettingsRef.current
+      )
+
+      savedSettingsRef.current = settingsToSave
+      await settingsStore.manager.save(settingsToSave)
+    },
+    [settingsStore]
   )
 
   const {
@@ -162,57 +197,48 @@ const Bootstrap = ({
     ;(async () => {
       if (hasLoadedSettings) return
 
-      // Layering persisted settings over the defaults is what migrates data
-      // saved by an older version: a setting added since then takes its default
-      // rather than arriving undefined.
-      const persistedUserSettings =
-        await settingsManager.load(initialUserSettings)
+      const sdkConfig = await requestSdkConfig(queryParams)
 
-      const computeUserSettings = async (): Promise<UserSettings> => {
-        let finalSettings = {
-          ...userSettings,
-          ...persistedUserSettings,
-        }
+      const location = resolveSettingsLocation({
+        hasOnlySameOriginAncestors: isFramedOnlyBySameOrigin(),
+        // Both are origins the browser vouches for, never ones the host only
+        // claims: ancestorOrigins comes from the browser itself, and the SDK
+        // config is only accepted from a parent whose real origin is the one
+        // it declared.
+        confirmedHostOrigin:
+          getParentFrameOriginFromBrowser() ??
+          (sdkConfig === null ? null : getParentFrameOrigin()),
+      })
 
-        if (queryParams.has(QueryParamKeys.GET_SDK_CONFIG)) {
-          if (isSdkConfigurable()) {
-            try {
-              const configFromSdk = await getConfigFromSdk()
+      // Also saves the profile, so one loaded for the first time is kept.
+      const { manager, userSettings: persistedUserSettings } =
+        await loadSettingsStore({
+          location,
+          storage: createWebStorage(persistedStorage),
+          isEmbedded,
+          defaults: initialUserSettings,
+          serializationService,
+        })
 
-              finalSettings = {
-                ...finalSettings,
-                ...configFromSdk,
-              }
-            } catch (error) {
-              console.error(
-                'Chitchatter configuration from parent frame could not be loaded:',
-                error
-              )
-            }
-          } else {
-            console.warn(
-              `Chitchatter configuration from the parent frame was not requested: ${QueryParamKeys.GET_SDK_CONFIG} only applies to a framed window with the ${QueryParamKeys.IS_EMBEDDED} query param`
-            )
-          }
-        }
-        return finalSettings
-      }
+      hostConfigRef.current = sdkConfig ?? {}
+      savedSettingsRef.current = persistedUserSettings
 
-      const computedUserSettings = await computeUserSettings()
-
-      setUserSettings(computedUserSettings)
+      setSettingsStore({ location, manager })
+      setUserSettings({
+        ...userSettings,
+        ...persistedUserSettings,
+        ...sdkConfig,
+      })
       setHasLoadedSettings(true)
-
-      await persistUserSettings(computedUserSettings)
     })()
   }, [
     hasLoadedSettings,
     userSettings,
-    userId,
     queryParams,
-    persistUserSettings,
-    settingsManager,
+    persistedStorage,
+    isEmbedded,
     initialUserSettings,
+    serializationService,
   ])
 
   useEffect(() => {
@@ -225,6 +251,7 @@ const Bootstrap = ({
 
       if (overrideConfig === null) return
 
+      hostConfigRef.current = { ...hostConfigRef.current, ...overrideConfig }
       setUserSettings({
         ...userSettings,
         ...overrideConfig,
@@ -261,7 +288,11 @@ const Bootstrap = ({
   }
 
   const storageContextValue = {
-    getPersistedStorage: () => persistedStorage,
+    deletePersistedSettings: async () => {
+      if (settingsStore === null) return
+
+      await deletePersistedSettings(settingsStore.location, persistedStorage)
+    },
   }
 
   const routerProps =

@@ -36,6 +36,42 @@ type SdkConfigKey = (typeof sdkConfigKeys)[number]
 
 export type SdkConfig = Partial<Pick<UserSettings, SdkConfigKey>>
 
+const copySetting = <Key extends keyof UserSettings>(
+  target: UserSettings,
+  source: Readonly<UserSettings>,
+  key: Key
+): void => {
+  target[key] = source[key]
+}
+
+/**
+ * `settings` as they may be saved, without what the host configured: each
+ * setting the host set, and that still holds the host's value, takes back its
+ * value from `savedSettings`. A setting the user has since changed keeps the
+ * user's value, since that choice is the user's own.
+ *
+ * The host configures an embed on every load, so its values never need
+ * saving, and saving them would outlive the host's configuration: a name or
+ * color mode the host stopped setting would stick.
+ */
+export const withoutHostConfig = (
+  settings: Readonly<UserSettings>,
+  hostConfig: Readonly<SdkConfig>,
+  savedSettings: Readonly<UserSettings>
+): UserSettings => {
+  const settingsToSave = { ...settings }
+
+  for (const key of sdkConfigKeys) {
+    const hostValue = hostConfig[key]
+
+    if (hostValue !== undefined && settings[key] === hostValue) {
+      copySetting(settingsToSave, savedSettings, key)
+    }
+  }
+
+  return settingsToSave
+}
+
 // Keyed by every SdkConfigKey, so adding a key to sdkConfigKeys does not
 // compile until it has a validator here.
 const sdkConfigValidators: {

@@ -4,6 +4,7 @@ import { ColorMode } from 'core/models/settings'
 import { QueryParamKeys } from 'models/shell'
 
 import { itemAt } from 'test-utils/itemAt'
+import { userSettingsStubFactory } from 'test-utils/stubs/userSettings'
 
 import {
   getParentFrameOrigin,
@@ -13,6 +14,7 @@ import {
   isSdkConfigurable,
   parseSdkConfig,
   PostMessageEventName,
+  withoutHostConfig,
 } from './sdk'
 
 const parentOrigin = 'https://host.example'
@@ -339,5 +341,66 @@ describe('getSdkConfigFromMessage', () => {
     expect(
       getSdkConfigFromMessage(createConfigEvent({ source: parentWindow }))
     ).toBeNull()
+  })
+})
+
+describe('withoutHostConfig', () => {
+  const savedSettings = userSettingsStubFactory({
+    customUsername: 'Saved name',
+    colorMode: ColorMode.DARK,
+    playSoundOnNewMessage: true,
+  })
+
+  test('restores the saved value of each setting the host set', () => {
+    const settings = userSettingsStubFactory({
+      customUsername: 'Host name',
+      colorMode: ColorMode.LIGHT,
+      playSoundOnNewMessage: false,
+    })
+
+    expect(
+      withoutHostConfig(
+        settings,
+        {
+          customUsername: 'Host name',
+          colorMode: ColorMode.LIGHT,
+          playSoundOnNewMessage: false,
+        },
+        savedSettings
+      )
+    ).toMatchObject({
+      customUsername: 'Saved name',
+      colorMode: ColorMode.DARK,
+      playSoundOnNewMessage: true,
+    })
+  })
+
+  test('keeps a setting the user changed after the host set it', () => {
+    const settings = userSettingsStubFactory({ customUsername: 'My name' })
+
+    expect(
+      withoutHostConfig(
+        settings,
+        { customUsername: 'Host name' },
+        savedSettings
+      ).customUsername
+    ).toBe('My name')
+  })
+
+  test('keeps settings the host did not set', () => {
+    const settings = userSettingsStubFactory({
+      customUsername: 'My name',
+      autoLoadMedia: false,
+    })
+
+    expect(withoutHostConfig(settings, {}, savedSettings)).toEqual(settings)
+  })
+
+  test('leaves the settings it was given unchanged', () => {
+    const settings = userSettingsStubFactory({ customUsername: 'Host name' })
+
+    withoutHostConfig(settings, { customUsername: 'Host name' }, savedSettings)
+
+    expect(settings.customUsername).toBe('Host name')
   })
 })

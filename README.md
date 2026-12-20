@@ -176,6 +176,14 @@ As well as the following [standard `<iframe />` attributes](https://developer.mo
 - `referrerpolicy`
 - `sandbox`
 
+### Profiles in embedded rooms
+
+An embedded room never uses the profile the user has on the Chitchatter instance itself, so a site that embeds Chitchatter cannot learn who the user is there, and two sites cannot recognize the same user. Instead:
+
+- Each embedding site gets a profile of its own, with its own name and keys, which is kept across visits to that site. It starts out with the user's preferences, such as sounds and notifications, but not their identity.
+- The site is identified by the origin the browser reports for it, never by the origin it claims. If the browser cannot confirm it, the profile lasts only until the page is closed.
+- A page on the Chitchatter instance's own origin that embeds it uses the user's own profile, since it could read that profile anyway.
+
 ### Known limitations of embedded rooms
 
 When Chitchatter runs inside an `iframe` (including via the SDK), downloaded files are not streamed to disk. To keep decrypted files away from the embedding page, each file is held in memory until it has fully arrived and is only then saved. As a result:
