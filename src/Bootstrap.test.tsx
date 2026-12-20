@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, vi } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import persistedStorage from 'localforage'
 
 import { createMemoryStorage } from 'core/adapters/noop'
@@ -126,7 +126,6 @@ describe('where the profile lives', () => {
     userId: 'own-user',
     customUsername: 'Alice',
     colorMode: ColorMode.LIGHT,
-    playSoundOnNewMessage: false,
   })
 
   // A fresh identity, as Init generates on every load.
@@ -169,20 +168,15 @@ describe('where the profile lives', () => {
     )
   }
 
-  // Renders until the app shows `expectedUserId`, then returns the settings
-  // it settled on: the last it serialized, which it does to save them.
-  const renderAndGetSettings = async (expectedUserId: string) => {
-    const serializeSpy = vi.spyOn(mockSerialization, 'serializeUserSettings')
-
+  // Renders until the app shows the user as `expectedUserId`.
+  const renderAsUser = async (expectedUserId: string) => {
     await renderBootstrap()
     await screen.findAllByText(getPeerName(expectedUserId))
-
-    const lastCall = serializeSpy.mock.lastCall
-
-    if (lastCall === undefined) throw new Error('No settings were serialized')
-
-    return lastCall[0]
   }
+
+  // The drawer's theme toggle shows the light-mode icon in light mode.
+  const isInLightMode = () =>
+    screen.queryAllByTestId('Brightness4Icon').length > 0
 
   const setItemKeys = () =>
     vi.mocked(persistedStorage.setItem).mock.calls.map(([key]) => key)
@@ -202,12 +196,11 @@ describe('where the profile lives', () => {
     })
 
     test("uses and saves the user's own profile", async () => {
-      const settings = await renderAndGetSettings(ownSettings.userId)
+      await renderAsUser(ownSettings.userId)
 
-      expect(settings).toMatchObject({
-        userId: ownSettings.userId,
-        customUsername: ownSettings.customUsername,
-      })
+      expect(
+        screen.queryAllByText(ownSettings.customUsername)
+      ).not.toHaveLength(0)
       await waitFor(() => {
         expect(setItemKeys()).toEqual([userSettingsStorageKey])
       })
@@ -216,9 +209,11 @@ describe('where the profile lives', () => {
     test("uses, but never writes, the user's own profile when embedded", async () => {
       window.history.replaceState({}, '', `/?${QueryParamKeys.IS_EMBEDDED}`)
 
-      const settings = await renderAndGetSettings(ownSettings.userId)
+      await renderAsUser(ownSettings.userId)
 
-      expect(settings.customUsername).toBe(ownSettings.customUsername)
+      expect(
+        screen.queryAllByText(ownSettings.customUsername)
+      ).not.toHaveLength(0)
       expect(persistedStorage.setItem).not.toHaveBeenCalled()
     })
   })
@@ -235,38 +230,45 @@ describe('where the profile lives', () => {
     test("never takes the user's own identity", async () => {
       await useStoredSettings(new Map([[userSettingsStorageKey, ownSettings]]))
 
-      const settings = await renderAndGetSettings(freshSettings.userId)
+      await renderAsUser(freshSettings.userId)
 
-      expect(settings.userId).toBe(freshSettings.userId)
-      expect(settings.customUsername).toBe('')
+      expect(
+        screen.queryAllByText(getPeerName(ownSettings.userId))
+      ).toHaveLength(0)
+      expect(screen.queryAllByText(ownSettings.customUsername)).toHaveLength(0)
     })
 
     test("carries the user's own preferences over", async () => {
       await useStoredSettings(new Map([[userSettingsStorageKey, ownSettings]]))
 
-      const settings = await renderAndGetSettings(freshSettings.userId)
+      await renderAsUser(freshSettings.userId)
 
-      expect(settings).toMatchObject({
-        colorMode: ownSettings.colorMode,
-        playSoundOnNewMessage: ownSettings.playSoundOnNewMessage,
-      })
+      expect(isInLightMode()).toBe(true)
     })
 
-    test("saves to the site's profile and never to the user's own", async () => {
+    test("saves a fresh profile for the site and never touches the user's own", async () => {
       await useStoredSettings(new Map([[userSettingsStorageKey, ownSettings]]))
 
-      await renderAndGetSettings(freshSettings.userId)
+      await renderAsUser(freshSettings.userId)
 
       await waitFor(() => {
-        expect(setItemKeys()).toEqual([siteStorageKey])
+        expect(persistedStorage.setItem).toHaveBeenCalledWith(
+          siteStorageKey,
+          expect.objectContaining({
+            userId: freshSettings.userId,
+            customUsername: '',
+            colorMode: ownSettings.colorMode,
+          })
+        )
       })
+      expect(new Set(setItemKeys())).toEqual(new Set([siteStorageKey]))
     })
 
     test("reuses the site's profile on a later visit", async () => {
       const siteSettings = userSettingsStubFactory({
         userId: 'site-user',
         customUsername: 'Site name',
-        playSoundOnNewMessage: true,
+        colorMode: ColorMode.DARK,
       })
 
       await useStoredSettings(
@@ -276,14 +278,13 @@ describe('where the profile lives', () => {
         ])
       )
 
-      const settings = await renderAndGetSettings(siteSettings.userId)
+      await renderAsUser(siteSettings.userId)
 
+      expect(
+        screen.queryAllByText(siteSettings.customUsername)
+      ).not.toHaveLength(0)
       // The site's own copy of a preference wins over the user's.
-      expect(settings).toMatchObject({
-        userId: siteSettings.userId,
-        customUsername: siteSettings.customUsername,
-        playSoundOnNewMessage: true,
-      })
+      expect(isInLightMode()).toBe(false)
     })
 
     test("never uses another site's profile", async () => {
@@ -297,21 +298,23 @@ describe('where the profile lives', () => {
         ])
       )
 
-      const settings = await renderAndGetSettings(freshSettings.userId)
+      await renderAsUser(freshSettings.userId)
 
-      expect(settings.userId).toBe(freshSettings.userId)
+      expect(
+        screen.queryAllByText(getPeerName('other-site-user'))
+      ).toHaveLength(0)
     })
 
     test('treats a plain iframe without the embed param the same way', async () => {
       window.history.replaceState({}, '', '/')
       await useStoredSettings(new Map([[userSettingsStorageKey, ownSettings]]))
 
-      const settings = await renderAndGetSettings(freshSettings.userId)
+      await renderAsUser(freshSettings.userId)
 
-      expect(settings.customUsername).toBe('')
       await waitFor(() => {
-        expect(setItemKeys()).toEqual([siteStorageKey])
+        expect(setItemKeys()).toContain(siteStorageKey)
       })
+      expect(setItemKeys()).not.toContain(userSettingsStorageKey)
     })
   })
 
@@ -326,18 +329,14 @@ describe('where the profile lives', () => {
     })
 
     test("uses a fresh identity with the user's own preferences", async () => {
-      const settings = await renderAndGetSettings(freshSettings.userId)
+      await renderAsUser(freshSettings.userId)
 
-      expect(settings).toMatchObject({
-        userId: freshSettings.userId,
-        customUsername: '',
-        colorMode: ownSettings.colorMode,
-        playSoundOnNewMessage: ownSettings.playSoundOnNewMessage,
-      })
+      expect(screen.queryAllByText(ownSettings.customUsername)).toHaveLength(0)
+      expect(isInLightMode()).toBe(true)
     })
 
     test('saves nothing', async () => {
-      await renderAndGetSettings(freshSettings.userId)
+      await renderAsUser(freshSettings.userId)
 
       expect(persistedStorage.setItem).not.toHaveBeenCalled()
     })
@@ -400,20 +399,15 @@ describe('SDK configuration', () => {
       customUsername: 'Alice',
       userId: 'sdk-user',
     })
-    const serializeSpy = vi.spyOn(mockSerialization, 'serializeUserSettings')
 
     await renderBootstrap()
-
-    await waitFor(() => {
-      expect(serializeSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ customUsername: 'Alice' })
-      )
-    })
+    await screen.findAllByText('Alice')
 
     // The user id derives from the key, so the host cannot choose it.
-    for (const [settings] of serializeSpy.mock.calls) {
-      expect(settings.userId).not.toBe('sdk-user')
-    }
+    expect(screen.queryAllByText(getPeerName('sdk-user'))).toHaveLength(0)
+    expect(
+      screen.queryAllByText(getPeerName(userSettingsStub.userId))
+    ).not.toHaveLength(0)
   })
 
   test('never takes identity keys from the parent frame', async () => {
@@ -435,12 +429,7 @@ describe('SDK configuration', () => {
     const serializeSpy = vi.spyOn(mockSerialization, 'serializeUserSettings')
 
     await renderBootstrap()
-
-    await waitFor(() => {
-      expect(serializeSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ customUsername: 'Alice' })
-      )
-    })
+    await screen.findAllByText('Alice')
 
     for (const [settings] of serializeSpy.mock.calls) {
       expect(settings.publicKey).not.toBe(attackerKeys.publicKey)
@@ -658,6 +647,63 @@ describe('SDK configuration', () => {
       expect(persistedStorage.setItem).not.toHaveBeenCalledWith(
         userSettingsStorageKey,
         expect.anything()
+      )
+    })
+
+    test("shows the host's configuration but never saves it", async () => {
+      // The host configures the embed on every load. Saved, a value it later
+      // stops setting would outlive its configuration.
+      const parentWindow = createParentWindow()
+      const siteStorageKey = getEmbeddingSiteSettingsStorageKey(parentOrigin)
+
+      vi.spyOn(window, 'parent', 'get').mockReturnValue(parentWindow)
+      window.history.replaceState({}, '', `/?${sdkQueryString}`)
+      respondToConfigRequests(parentWindow, {
+        customUsername: 'Host name',
+        colorMode: ColorMode.LIGHT,
+      })
+
+      await renderBootstrap()
+      await screen.findAllByText('Host name')
+
+      await waitFor(() => {
+        expect(persistedStorage.setItem).toHaveBeenCalledWith(
+          siteStorageKey,
+          expect.anything()
+        )
+      })
+      for (const [key, value] of vi.mocked(persistedStorage.setItem).mock
+        .calls) {
+        if (key !== siteStorageKey) continue
+
+        expect(value).not.toMatchObject({ customUsername: 'Host name' })
+        expect(value).not.toMatchObject({ colorMode: ColorMode.LIGHT })
+      }
+    })
+
+    test("keeps the host's configuration out of a save the user makes", async () => {
+      const parentWindow = createParentWindow()
+      const siteStorageKey = getEmbeddingSiteSettingsStorageKey(parentOrigin)
+
+      vi.spyOn(window, 'parent', 'get').mockReturnValue(parentWindow)
+      window.history.replaceState({}, '', `/?${sdkQueryString}`)
+      respondToConfigRequests(parentWindow, { customUsername: 'Host name' })
+
+      await renderBootstrap()
+      await screen.findAllByText('Host name')
+
+      // The default color mode is dark, so this saves light mode.
+      fireEvent.click(screen.getByText('Change theme'))
+
+      await waitFor(() => {
+        expect(persistedStorage.setItem).toHaveBeenCalledWith(
+          siteStorageKey,
+          expect.objectContaining({ colorMode: ColorMode.LIGHT })
+        )
+      })
+      expect(persistedStorage.setItem).toHaveBeenLastCalledWith(
+        siteStorageKey,
+        expect.objectContaining({ customUsername: '' })
       )
     })
 

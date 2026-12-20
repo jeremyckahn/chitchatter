@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import localforage from 'localforage'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Navigate,
   Route,
@@ -23,18 +23,17 @@ import {
   PostMessageEvent,
   PostMessageEventName,
   SdkConfig,
+  withoutHostConfig,
 } from 'models/sdk'
 import { RouterType } from 'models/router'
-import { pickUserPreferences, UserSettings } from 'core/models/settings'
+import { UserSettings } from 'core/models/settings'
 import {
   deletePersistedSettings,
-  getEmbeddingSiteSettingsStorageKey,
   getParentFrameOriginFromBrowser,
   isFramedOnlyBySameOrigin,
   resolveSettingsLocation,
-  SettingsLocation,
-  SettingsScope,
 } from 'models/settingsLocation'
+import { loadSettingsStore, SettingsStore } from 'models/settingsStore'
 import { QueryParamKeys } from 'models/shell'
 import { About } from 'pages/About'
 import { Disclaimer } from 'pages/Disclaimer'
@@ -43,9 +42,6 @@ import { PrivateRoom } from 'pages/PrivateRoom'
 import { PublicRoom } from 'pages/PublicRoom'
 import { Settings } from 'pages/Settings'
 import { serialization } from 'core/settings/serialization'
-import { SettingsManager } from 'core/settings/SettingsManager'
-import { createMemoryStorage } from 'core/adapters/noop'
-import { StorageAdapter } from 'core/adapters/types'
 import { createWebStorage } from 'adapters/web'
 import { routerType } from 'config/router'
 
@@ -145,81 +141,6 @@ const requestSdkConfig = async (
   }
 }
 
-/** A view of `storage` that reads it but drops every write. */
-const createReadOnlyStorage = (storage: StorageAdapter): StorageAdapter => ({
-  ...storage,
-  setItem: <T,>(_key: string, value: T) => Promise.resolve(value),
-  removeItem: () => Promise.resolve(),
-})
-
-interface SettingsStore {
-  location: SettingsLocation
-  /** Saves to the profile at `location`. */
-  manager: SettingsManager
-}
-
-/**
- * Loads the profile at `location`, layered over `defaults`, and returns the
- * manager that saves it.
- */
-const loadSettingsStore = async ({
-  location,
-  storage,
-  isEmbedded,
-  defaults,
-  serializationService,
-}: {
-  location: SettingsLocation
-  storage: StorageAdapter
-  isEmbedded: boolean
-  defaults: UserSettings
-  serializationService: typeof serialization
-}): Promise<SettingsStore & { userSettings: UserSettings }> => {
-  // The user's own profile. Only the user's own context writes it, and not
-  // when embedded even there: an embedded instance applies its host's
-  // configuration, which is not the user's own.
-  const mainManager = new SettingsManager({
-    storage:
-      location.scope === SettingsScope.MAIN && !isEmbedded
-        ? storage
-        : createReadOnlyStorage(storage),
-    serializationService,
-  })
-
-  if (location.scope === SettingsScope.MAIN) {
-    return {
-      location,
-      manager: mainManager,
-      userSettings: await mainManager.load(defaults),
-    }
-  }
-
-  // An embedding site chooses the room, so it must never see the user's own
-  // identity: that would hand every site the same id, display name and public
-  // key, to link the user across sites. Only the user's preferences, which
-  // peers never receive, carry over. They seed the site's profile; once it
-  // has been saved, the site's own copy applies.
-  const userPreferences = pickUserPreferences(await mainManager.load(defaults))
-
-  const manager =
-    location.scope === SettingsScope.EMBEDDING_SITE
-      ? new SettingsManager({
-          storage,
-          serializationService,
-          storageKey: getEmbeddingSiteSettingsStorageKey(location.hostOrigin),
-        })
-      : new SettingsManager({
-          storage: createMemoryStorage(),
-          serializationService,
-        })
-
-  return {
-    location,
-    manager,
-    userSettings: await manager.load({ ...defaults, ...userPreferences }),
-  }
-}
-
 const Bootstrap = ({
   persistedStorage: persistedStorageProp = localforage.createInstance({
     name: 'chitchatter',
@@ -243,13 +164,27 @@ const Bootstrap = ({
 
   const isEmbedded = queryParams.has(QueryParamKeys.IS_EMBEDDED)
 
+  // What the host has configured through the SDK. Applied, but never saved:
+  // see withoutHostConfig.
+  const hostConfigRef = useRef<SdkConfig>({})
+  // The settings as last saved: a save takes back each setting the host set
+  // from here.
+  const savedSettingsRef = useRef<UserSettings>(initialUserSettings)
+
   const persistUserSettings = useCallback(
     async (newUserSettings: UserSettings) => {
       // Nothing can change settings before they have loaded: the app renders
       // only once they have.
-      if (settingsStore === null) return newUserSettings
+      if (settingsStore === null) return
 
-      return settingsStore.manager.save(newUserSettings)
+      const settingsToSave = withoutHostConfig(
+        newUserSettings,
+        hostConfigRef.current,
+        savedSettingsRef.current
+      )
+
+      savedSettingsRef.current = settingsToSave
+      await settingsStore.manager.save(settingsToSave)
     },
     [settingsStore]
   )
@@ -275,9 +210,7 @@ const Bootstrap = ({
           (sdkConfig === null ? null : getParentFrameOrigin()),
       })
 
-      // Layering persisted settings over the defaults is what migrates data
-      // saved by an older version: a setting added since then takes its default
-      // rather than arriving undefined.
+      // Also saves the profile, so one loaded for the first time is kept.
       const { manager, userSettings: persistedUserSettings } =
         await loadSettingsStore({
           location,
@@ -287,17 +220,16 @@ const Bootstrap = ({
           serializationService,
         })
 
-      const computedUserSettings: UserSettings = {
+      hostConfigRef.current = sdkConfig ?? {}
+      savedSettingsRef.current = persistedUserSettings
+
+      setSettingsStore({ location, manager })
+      setUserSettings({
         ...userSettings,
         ...persistedUserSettings,
         ...sdkConfig,
-      }
-
-      setSettingsStore({ location, manager })
-      setUserSettings(computedUserSettings)
+      })
       setHasLoadedSettings(true)
-
-      await manager.save(computedUserSettings)
     })()
   }, [
     hasLoadedSettings,
@@ -319,6 +251,7 @@ const Bootstrap = ({
 
       if (overrideConfig === null) return
 
+      hostConfigRef.current = { ...hostConfigRef.current, ...overrideConfig }
       setUserSettings({
         ...userSettings,
         ...overrideConfig,
