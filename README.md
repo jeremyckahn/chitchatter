@@ -15,12 +15,6 @@
 > - Feature requests will not be acted on until this notice is removed.
 > - Bug reports are still welcome. Please [open an issue](https://github.com/jeremyckahn/chitchatter/issues/new) if you find a bug.
 
-> [!IMPORTANT]
->
-> # 🔒 SECURITY AUDITED 🔒
->
-> **Chitchatter was audited by [secur0.com](https://secur0.com), and all of the security issues that were discovered have been fixed.**
-
 ---
 
 Chitchatter is a free (as in both price and freedom) communication tool. Designed to be the simplest way to connect with others privately and securely, it is:
@@ -41,6 +35,10 @@ Chitchatter uses [Vite](https://vitejs.dev/). The secure networking and streamin
 ## Status
 
 - [![Known Vulnerabilities](https://snyk.io/test/github/jeremyckahn/chitchatter/badge.svg?targetFile=package.json)](https://snyk.io/test/github/jeremyckahn/chitchatter?targetFile=package.json)
+
+## Security audit
+
+Chitchatter was audited by [secur0.com](https://secur0.com), and all of the security issues that were discovered have been fixed.
 
 ## How to use it
 
