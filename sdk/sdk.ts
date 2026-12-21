@@ -123,8 +123,17 @@ class ChatEmbed extends HTMLElement {
       ),
     })
 
-    const iframeSrc = new URL(this.rootUrl)
-    iframeSrc.pathname = `public/${roomName}`
+    // NOTE: Resolve the room route against the root URL so an instance
+    // served from a sub-path (e.g. https://host/chitchatter/) keeps that
+    // prefix. The base needs a trailing slash, otherwise resolution drops
+    // its last segment.
+    const rootUrl = new URL(this.rootUrl)
+
+    if (!rootUrl.pathname.endsWith('/')) {
+      rootUrl.pathname += '/'
+    }
+
+    const iframeSrc = new URL(`public/${roomName}`, rootUrl)
     iframeSrc.search = urlParams.toString()
     const { href: src } = iframeSrc
 

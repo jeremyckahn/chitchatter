@@ -116,6 +116,43 @@ describe('chat-room', () => {
     )
   })
 
+  test('preserves a sub-path in root-url when the room attribute is set', () => {
+    const chatRoom = document.createElement('chat-room')
+
+    chatRoom.setAttribute(
+      ChatEmbedAttributes.ROOT_URL,
+      'https://chitchatter.example/chitchatter/'
+    )
+    chatRoom.setAttribute(ChatEmbedAttributes.ROOM_NAME, 'my room')
+
+    document.body.appendChild(chatRoom)
+
+    const src = getIframeSrc(chatRoom)
+
+    expect(src.origin).toBe(rootUrlOrigin)
+    expect(src.pathname).toBe(
+      '/chitchatter/public/' + encodeURIComponent('my room')
+    )
+  })
+
+  test('preserves a sub-path in root-url without a trailing slash', () => {
+    const chatRoom = document.createElement('chat-room')
+
+    chatRoom.setAttribute(
+      ChatEmbedAttributes.ROOT_URL,
+      'https://chitchatter.example/chitchatter'
+    )
+    chatRoom.setAttribute(ChatEmbedAttributes.ROOM_NAME, 'my room')
+
+    document.body.appendChild(chatRoom)
+
+    const src = getIframeSrc(chatRoom)
+
+    expect(src.pathname).toBe(
+      '/chitchatter/public/' + encodeURIComponent('my room')
+    )
+  })
+
   test('requests the named room when the room attribute is set', () => {
     const chatRoom = document.createElement('chat-room')
 
