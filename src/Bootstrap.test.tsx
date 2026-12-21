@@ -22,6 +22,9 @@ import {
 } from 'models/settingsLocation'
 
 import { DEFAULT_SOUND } from 'config/soundNames'
+import { routes } from 'config/routes'
+import { notification } from 'services/Notification'
+import { settings as settingsService } from 'services/Settings'
 
 import Bootstrap, { BootstrapProps } from './Bootstrap'
 
@@ -103,6 +106,65 @@ test('updates persisted user settings', async () => {
       selectedSound: DEFAULT_SOUND,
     }
   )
+})
+
+describe('a sound saved under another base path', () => {
+  const foreignSound = '/chitchatter/sounds/chime.mp3'
+  const localSound = '/sounds/chime.mp3'
+
+  test('is corrected when the settings load', async () => {
+    vi.mocked(persistedStorage.getItem).mockResolvedValueOnce({
+      selectedSound: foreignSound,
+    })
+
+    await renderBootstrap()
+
+    await waitFor(() => {
+      expect(persistedStorage.setItem).toHaveBeenCalledWith(
+        userSettingsStorageKey,
+        expect.objectContaining({ selectedSound: localSound })
+      )
+    })
+  })
+
+  test('is corrected when a profile is imported', async () => {
+    // The Settings page asks for it, and jsdom has no Notification API.
+    vi.spyOn(notification, 'requestPermission').mockResolvedValue()
+    vi.spyOn(settingsService, 'importSettings').mockResolvedValue(
+      userSettingsStubFactory({
+        customUsername: 'Imported',
+        selectedSound: foreignSound,
+      })
+    )
+    window.history.replaceState({}, '', routes.SETTINGS)
+
+    await renderBootstrap()
+    await screen.findByRole('button', { name: 'Import profile data' })
+
+    const input = document.querySelector('input[type="file"]')
+
+    if (!(input instanceof HTMLInputElement)) {
+      throw new Error('profile import input not rendered')
+    }
+
+    fireEvent.change(input, {
+      target: { files: [new File(['{}'], 'profile.json')] },
+    })
+
+    await waitFor(() => {
+      expect(persistedStorage.setItem).toHaveBeenLastCalledWith(
+        userSettingsStorageKey,
+        expect.objectContaining({
+          customUsername: 'Imported',
+          selectedSound: localSound,
+        })
+      )
+    })
+    // The app now uses it too, not only storage.
+    expect(await screen.findByRole('combobox', { name: 'Sound' })).toHaveValue(
+      'Chime'
+    )
+  })
 })
 
 test('reads, but never writes, persisted user settings when embedded', async () => {

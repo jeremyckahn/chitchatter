@@ -68,6 +68,49 @@ const load = (
   })
 
 describe('loadSettingsStore', () => {
+  describe('with a sound saved under another base path', () => {
+    const createStorageWithForeignSound = () =>
+      createStorage(
+        new Map([
+          [
+            userSettingsStorageKey,
+            userSettingsStubFactory({
+              selectedSound: '/chitchatter/sounds/chime.mp3',
+            }),
+          ],
+        ])
+      )
+
+    test("corrects the user's own profile in a single save", async () => {
+      const storage = await createStorageWithForeignSound()
+      const setItemSpy = vi.spyOn(storage, 'setItem')
+
+      const { userSettings } = await load(storage, userSettingsStubFactory(), {
+        location: { scope: SettingsScope.MAIN },
+        isEmbedded: false,
+      })
+
+      expect(userSettings.selectedSound).toBe('/sounds/chime.mp3')
+      expect(setItemSpy).toHaveBeenCalledTimes(1)
+      await expect(
+        storage.getItem(userSettingsStorageKey)
+      ).resolves.toMatchObject({ selectedSound: '/sounds/chime.mp3' })
+    })
+
+    test.each<SettingsLocation>([
+      siteLocation,
+      { scope: SettingsScope.EPHEMERAL },
+    ])('corrects the sound carried over to $scope', async location => {
+      const storage = await createStorageWithForeignSound()
+
+      const { userSettings } = await load(storage, userSettingsStubFactory(), {
+        location,
+      })
+
+      expect(userSettings.selectedSound).toBe('/sounds/chime.mp3')
+    })
+  })
+
   test('saves a new site profile as soon as it is loaded', async () => {
     const storage = await createStorage()
     const defaults = userSettingsStubFactory({ userId: 'fresh-user' })
