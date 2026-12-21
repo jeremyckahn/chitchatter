@@ -1,4 +1,5 @@
 export const communityRoomNames = [
+  'ai',
   'buy-and-sell',
   'crypto',
   'hacking',
