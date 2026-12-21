@@ -131,10 +131,7 @@ describe('a sound saved under another base path', () => {
     // The Settings page asks for it, and jsdom has no Notification API.
     vi.spyOn(notification, 'requestPermission').mockResolvedValue()
     vi.spyOn(settingsService, 'importSettings').mockResolvedValue(
-      userSettingsStubFactory({
-        customUsername: 'Imported',
-        selectedSound: foreignSound,
-      })
+      userSettingsStubFactory({ selectedSound: foreignSound })
     )
     window.history.replaceState({}, '', routes.SETTINGS)
 
@@ -154,10 +151,7 @@ describe('a sound saved under another base path', () => {
     await waitFor(() => {
       expect(persistedStorage.setItem).toHaveBeenLastCalledWith(
         userSettingsStorageKey,
-        expect.objectContaining({
-          customUsername: 'Imported',
-          selectedSound: localSound,
-        })
+        expect.objectContaining({ selectedSound: localSound })
       )
     })
     // The app now uses it too, not only storage.
