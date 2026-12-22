@@ -44,6 +44,7 @@ import { Settings } from 'pages/Settings'
 import { serialization } from 'core/settings/serialization'
 import { createWebStorage } from 'adapters/web'
 import { routerType } from 'config/router'
+import { resolveSelectedSound } from 'config/soundNames'
 
 export interface BootstrapProps {
   persistedStorage?: typeof localforage
@@ -267,9 +268,15 @@ const Bootstrap = ({
 
   const settingsContextValue = {
     updateUserSettings: async (changedSettings: Partial<UserSettings>) => {
-      const newSettings = {
+      const mergedSettings = {
         ...userSettings,
         ...changedSettings,
+      }
+      // An imported profile arrives here, holding the sound URL of the
+      // instance that exported it.
+      const newSettings = {
+        ...mergedSettings,
+        selectedSound: resolveSelectedSound(mergedSettings.selectedSound),
       }
 
       await persistUserSettings(newSettings)

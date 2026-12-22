@@ -1,3 +1,4 @@
+import { resolveSelectedSound } from 'config/soundNames'
 import { createMemoryStorage } from 'core/adapters/noop'
 import { StorageAdapter } from 'core/adapters/types'
 import { pickUserPreferences, UserSettings } from 'core/models/settings'
@@ -49,6 +50,22 @@ export interface SettingsStore {
 }
 
 /**
+ * Loads `manager`'s profile, layered over `defaults`, with its sound mapped to
+ * one this instance serves (see {@link resolveSelectedSound}).
+ */
+const loadProfile = async (
+  manager: SettingsManager,
+  defaults: UserSettings
+): Promise<UserSettings> => {
+  const userSettings = await manager.load(defaults)
+
+  return {
+    ...userSettings,
+    selectedSound: resolveSelectedSound(userSettings.selectedSound),
+  }
+}
+
+/**
  * Loads `manager`'s profile, layered over `defaults`, and saves it at once,
  * so that a profile loaded for the first time exists in storage from then on.
  *
@@ -67,7 +84,7 @@ const loadAndSave = async (
   let userSettings = defaults
 
   await runExclusively(`chitchatter:${storageKey}`, async () => {
-    userSettings = await manager.load(defaults)
+    userSettings = await loadProfile(manager, defaults)
     await manager.save(userSettings)
   })
 
@@ -130,7 +147,7 @@ export const loadSettingsStore = async ({
       // site's profile; once it has been saved, the site's own copy applies.
       const siteDefaults = {
         ...defaults,
-        ...pickUserPreferences(await mainManager.load(defaults)),
+        ...pickUserPreferences(await loadProfile(mainManager, defaults)),
       }
 
       if (location.scope === SettingsScope.EPHEMERAL) {
