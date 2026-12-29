@@ -6,23 +6,12 @@
  * and runs the whole chat protocol without importing a line of React, MUI or
  * DOM code.
  *
- * STATUS — what this does and does not prove:
+ * Two of these in the same room exchange messages with each other and with a
+ * browser tab. `scripts/tui-spike.test.ts` covers the former and
+ * `e2e/tests/tui-spike.test.ts` the latter.
  *
- * Working: the core boots in Node, generates its RSA identity keypair, joins
- * the room and opens a tracker WebSocket. Nothing under `src/core` needed
- * changing or stubbing to get there, which was the point of the exercise.
- *
- * Not yet working: peer discovery between two Node processes. The tracker
- * socket reaches readyState OPEN but Trystero never reports a peer, so no
- * WebRTC connection is established and no messages cross. That is a
- * Trystero/node-datachannel interop gap underneath the transport rather than
- * anything the core affects — the same code paths work in a browser, which the
- * Playwright suite covers. Running it down means digging into Trystero's
- * torrent strategy against node-datachannel's polyfill, and is left for
- * whoever builds the real TUI.
- *
- * The headlessness of the core itself is proven independently of this script,
- * and without that caveat, by the `core` Vitest project:
+ * The headlessness of the core itself is proven independently of this script
+ * by the `core` Vitest project:
  * `npx vitest run --project core` runs the full protocol between several
  * clients over InMemoryTransport with `environment: 'node'` and no DOM.
  *
@@ -32,20 +21,24 @@
  *
  * then open http://localhost:3000/public/<room-id> in a browser (`npm run dev`)
  * and type in both. Point it at a local tracker with
- * CHITCHATTER_TRACKER_URL=ws://localhost:8000 to match `npm run dev`.
+ * CHITCHATTER_TRACKER_URL=ws://localhost:8000 to match `npm run dev`. Set
+ * CHITCHATTER_STUN_URLS to choose the STUN servers, or to an empty string to
+ * use none.
  */
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 
 // Trystero's torrent strategy expects a browser WebRTC stack. Node has none,
 // so install one before anything imports Trystero. This is the whole extent of
-// the platform gap for a terminal host.
-import { RTCPeerConnection } from 'node-datachannel/polyfill'
+// the platform gap for a terminal host; see NodePeerConnection for why it is
+// not node-datachannel's polyfill as is.
+import { NodePeerConnection } from './nodePeerConnection.ts'
 
-Object.assign(globalThis, { RTCPeerConnection })
+Object.assign(globalThis, { RTCPeerConnection: NodePeerConnection })
 
 const { ChatRoom } = await import('../src/core/chat/ChatRoom.ts')
 const { ChatRoomEvent } = await import('../src/core/chat/events.ts')
+const { deriveUserIdFromKey } = await import('../src/core/chat/identity.ts')
 const { createPlatformAdapters } = await import('../src/core/adapters/noop.ts')
 const { encryption } = await import('../src/core/crypto/Encryption.ts')
 const { isInlineMedia } = await import('../src/core/models/chat.ts')
@@ -61,26 +54,31 @@ if (!roomId) {
   process.exit(1)
 }
 
-// Crypto-grade, not Math.random(): this id becomes part of the
-// `${roomId}_${userId}` plaintext that peers sign to prove their identity, and
-// the generated nickname other peers verify is derived from it. The web app
-// uses a v4 uuid here for the same reason (see Init.tsx).
-const userId = `tui-${globalThis.crypto.randomUUID()}`
 const customUsername = process.env['CHITCHATTER_USERNAME'] ?? 'Terminal'
 
 // Must match the browser app's appId, or the two join different rooms.
-// See the `appId` default in src/components/Room/Room.tsx.
+// See the `appId` default in src/components/Room/Room.tsx. It ends in
+// "undefined" because it is built from VITE_NAME, which nothing sets.
 const appId =
   process.env['CHITCHATTER_APP_ID'] ??
-  `${encodeURI('http://localhost:3000')}_chitchatter`
+  `${encodeURI('http://localhost:3000')}_undefined`
 
 console.log(`Generating a keypair…`)
 
 const { publicKey, privateKey } = await encryption.generateKeyPair()
 
+// Peers ignore anyone whose id does not match the public key they announce, so
+// this cannot be an arbitrary id. The web app does the same (see Init.tsx).
+const userId = await deriveUserIdFromKey(encryption, publicKey)
+
 // Mirrors src/config/trackerUrls.ts, which the core may not import because it
 // reads import.meta.env.
 const trackerUrl = process.env['CHITCHATTER_TRACKER_URL']
+
+// Comma-separated. Unset means Trystero's default STUN servers. An empty string
+// means none, which is enough to reach peers on the same network and spares
+// them the wait for a STUN server that cannot be reached.
+const stunUrls = process.env['CHITCHATTER_STUN_URLS']
 
 const transport = new TrysteroTransport(
   {
@@ -92,6 +90,15 @@ const transport = new TrysteroTransport(
       urls: trackerUrl ? [trackerUrl] : undefined,
       redundancy: 4,
     },
+    rtcConfig:
+      stunUrls === undefined
+        ? undefined
+        : {
+            iceServers: stunUrls
+              .split(',')
+              .filter(Boolean)
+              .map(urls => ({ urls })),
+          },
   },
   roomId
 )

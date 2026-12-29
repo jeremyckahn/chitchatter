@@ -215,8 +215,9 @@ npm run spike:tui -- <room-id>  # a terminal client built on this core
 The Vitest `core` project is the authoritative proof: it runs several
 `ChatRoom`s against each other over `InMemoryTransport` with
 `environment: 'node'` and no setup files. `scripts/tui-spike.ts` is a
-demonstration rather than a test, and its header documents exactly how far it
-currently gets.
+demonstration that the core also works over the real `TrysteroTransport` in
+Node, where it exchanges messages with other terminals and with browser tabs.
+Node has no WebRTC of its own, so it installs `scripts/nodePeerConnection.ts`.
 
 ### Testing `ChatRoom`
 

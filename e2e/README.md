@@ -63,7 +63,8 @@ e2e/
 │   ├── private-room.test.ts     # Room passwords gate peers; old, shared and unreadable room links
 │   ├── room.test.ts             # Room functionality tests
 │   ├── sdk.test.ts              # The SDK's <chat-room> embed joins its room and passes its configuration
-│   └── settings.test.ts         # Settings and preferences tests
+│   ├── settings.test.ts         # Settings and preferences tests
+│   └── tui-spike.test.ts        # The terminal client exchanges messages with a browser tab
 └── README.md                    # This file
 ```
 
