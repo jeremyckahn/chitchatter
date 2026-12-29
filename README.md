@@ -262,7 +262,7 @@ Runs the `src/core` suite on its own, in Node, with no DOM available. This is th
 
 #### `npm run spike:tui`
 
-Runs `scripts/tui-spike.ts`, a terminal chat client built on `src/core` with no React, MUI or DOM code. It is a demonstration that the core boots and joins a room outside a browser, not a supported client; its file header documents exactly how far it currently gets.
+Runs `scripts/tui-spike.ts`, a terminal chat client built on `src/core` with no React, MUI or DOM code. It exchanges messages with other terminals and with browser tabs in the same room. It meets tabs from `http://localhost:3000` unless told otherwise, such as with `npm run spike:tui -- <room-id> --url https://chitchatter.im`. It is a demonstration that the core works outside a browser, not a supported client; its file header documents how to configure it.
 
 #### `npm run build`
 
