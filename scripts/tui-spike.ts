@@ -20,19 +20,25 @@
  *   npm run spike:tui -- <room-id>
  *
  * then open http://localhost:3000/public/<room-id> in a browser (`npm run dev`)
- * and type in both. Point it at a local tracker with
+ * and type in both. To chat with another instance of the web app, name it:
+ *
+ *   npm run spike:tui -- <room-id> --url https://chitchatter.im
+ *
+ * Point it at a local tracker with
  * CHITCHATTER_TRACKER_URL=ws://localhost:8000 to match `npm run dev`. Set
  * CHITCHATTER_STUN_URLS to choose the STUN servers, or to an empty string to
  * use none.
  */
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
+import { parseArgs } from 'node:util'
 
 // Trystero's torrent strategy expects a browser WebRTC stack. Node has none,
 // so install one before anything imports Trystero. This is the whole extent of
 // the platform gap for a terminal host; see NodePeerConnection for why it is
 // not node-datachannel's polyfill as is.
 import { NodePeerConnection } from './nodePeerConnection.ts'
+import { getWebAppRoom } from './webAppUrl.ts'
 
 Object.assign(globalThis, { RTCPeerConnection: NodePeerConnection })
 
@@ -47,21 +53,36 @@ const { TrysteroTransport } = await import(
   '../src/core/transport/TrysteroTransport.ts'
 )
 
-const roomId = process.argv[2]
-
-if (!roomId) {
-  console.error('Usage: npm run spike:tui -- <room-id>')
+const exitWithUsage = (problem: string): never => {
+  console.error(problem)
+  console.error('Usage: npm run spike:tui -- <room-id> [--url <web-app-url>]')
   process.exit(1)
 }
 
+const parseArguments = () => {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      options: { url: { type: 'string', default: 'http://localhost:3000' } },
+    })
+  } catch (error) {
+    return exitWithUsage(error instanceof Error ? error.message : String(error))
+  }
+}
+
+const {
+  positionals: [roomId = exitWithUsage('A room ID is required.')],
+  values: { url },
+} = parseArguments()
+
+const webAppRoom =
+  getWebAppRoom(url, roomId) ??
+  exitWithUsage(`"${url}" is not a URL such as https://chitchatter.im.`)
+
 const customUsername = process.env['CHITCHATTER_USERNAME'] ?? 'Terminal'
 
-// Must match the browser app's appId, or the two join different rooms.
-// See the `appId` default in src/components/Room/Room.tsx. It ends in
-// "undefined" because it is built from VITE_NAME, which nothing sets.
-const appId =
-  process.env['CHITCHATTER_APP_ID'] ??
-  `${encodeURI('http://localhost:3000')}_undefined`
+// Only an instance built with a different appId needs the override.
+const appId = process.env['CHITCHATTER_APP_ID'] ?? webAppRoom.appId
 
 console.log(`Generating a keypair…`)
 
@@ -168,9 +189,7 @@ chatRoom.on(ChatRoomEvent.ERROR, ({ error, context }) => {
 await chatRoom.join()
 
 console.log(`Joined "${roomId}" as ${nameFor(userId)}.`)
-console.log(
-  `Open http://localhost:3000/public/${roomId} to chat from a browser.`
-)
+console.log(`Open ${webAppRoom.roomUrl} to chat from a browser.`)
 console.log(`Type a message and press enter. Ctrl-C to leave.\n`)
 
 const rl = createInterface({ input: stdin, output: stdout, prompt: '> ' })

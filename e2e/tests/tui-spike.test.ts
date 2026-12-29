@@ -20,7 +20,7 @@ test.describe('Terminal client', () => {
     terminal = null
   })
 
-  test('exchanges messages with a browser tab', async ({ page }) => {
+  test('exchanges messages with a browser tab', async ({ page, baseURL }) => {
     const roomId = `tui-spike-${Date.now()}`
 
     await page.goto(`/public/${roomId}`)
@@ -30,7 +30,9 @@ test.describe('Terminal client', () => {
       roomId,
       trackerUrl: 'ws://localhost:8000',
       username: 'Terminal',
+      url: baseURL,
     })
+    await terminal.waitForOutput(`${baseURL}/public/${roomId}`)
     await terminal.waitForOutput('* someone joined')
 
     await sendMessage(page, 'hello from the browser')

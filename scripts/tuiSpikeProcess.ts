@@ -64,15 +64,27 @@ export const startTuiSpike = ({
   roomId,
   trackerUrl,
   username,
+  url,
 }: {
   roomId: string
   trackerUrl: string
   username: string
+  /** The web app instance to meet browser tabs from. */
+  url?: string
 }): TerminalProcess =>
-  startNodeProcess(['--import', 'tsx', 'scripts/tui-spike.ts', roomId], {
-    CHITCHATTER_TRACKER_URL: trackerUrl,
-    CHITCHATTER_USERNAME: username,
-    // Every peer is on this machine, and waiting on a STUN server that a
-    // sandboxed network blocks would take longer than the test does.
-    CHITCHATTER_STUN_URLS: '',
-  })
+  startNodeProcess(
+    [
+      '--import',
+      'tsx',
+      'scripts/tui-spike.ts',
+      roomId,
+      ...(url ? ['--url', url] : []),
+    ],
+    {
+      CHITCHATTER_TRACKER_URL: trackerUrl,
+      CHITCHATTER_USERNAME: username,
+      // Every peer is on this machine, and waiting on a STUN server that a
+      // sandboxed network blocks would take longer than the test does.
+      CHITCHATTER_STUN_URLS: '',
+    }
+  )

@@ -36,6 +36,28 @@ describe('tui-spike', () => {
     await Promise.all(processes.splice(0).map(({ stop }) => stop()))
   })
 
+  test.each([
+    { args: [], problem: 'A room ID is required.' },
+    {
+      args: ['room', '--url', 'chitchatter.im'],
+      problem: '"chitchatter.im" is not a URL',
+    },
+    { args: ['room', '--nope'], problem: "Unknown option '--nope'" },
+  ])(
+    'explains its usage when run with $args',
+    async ({ args, problem }) => {
+      const terminal = track(
+        startNodeProcess(['--import', 'tsx', 'scripts/tui-spike.ts', ...args])
+      )
+
+      await terminal.waitForOutput(problem)
+      await expect(
+        terminal.waitForOutput('Usage: npm run spike:tui')
+      ).resolves.toBeUndefined()
+    },
+    40_000
+  )
+
   test('two terminals in the same room exchange messages', async () => {
     const port = await getFreePort()
     const tracker = track(
